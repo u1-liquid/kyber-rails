@@ -4,13 +4,25 @@ Subscribe to PostgreSQL query results from Ruby, Active Record or Action Cable. 
 
 ## Install
 
-Use a local checkout or unpacked gem. Ruby alone needs pg and json; avoid Bundler's default Rails entry point in standalone applications:
+For a published version, follow [GitHub's RubyGems registry instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry). Packages start private. You need package access and a personal access token (classic) with `read:packages`. Supply `USERNAME:TOKEN` through `BUNDLE_RUBYGEMS__PKG__GITHUB__COM` in your secret manager, not in the Gemfile. Keep your normal default source and scope only this gem to GitHub Packages.
+
+Standalone Ruby needs pg and json, not Rails:
 
 ```ruby
-gem "kyber-rails", path: "../kyber-rails", require: "kyber"
+source "https://rubygems.pkg.github.com/u1-liquid" do
+  gem "kyber-rails", "0.1.0", require: "kyber"
+end
 ```
 
-For Rails, use `require: "kyber-rails"` instead and include Rails 8.1.1 in the application. The [chat example](example/README.md) pins actioncable, activerecord and railties separately. Run `bundle install`. The local reference environment is Ruby 4.0.9, pg 1.6.3, json 2.21.2 and PostgreSQL 18.7 on Linux. The adapter depends on Rails internals.
+For Rails, include Rails 8.1.1 in the application and use this block instead:
+
+```ruby
+source "https://rubygems.pkg.github.com/u1-liquid" do
+  gem "kyber-rails", "0.1.0", require: "kyber-rails"
+end
+```
+
+Run `bundle install`. Before publication, use `path: "../kyber-rails"` instead of the source block and version. The [chat example](example/README.md) pins actioncable, activerecord and railties separately. The local reference environment is Ruby 4.0.9, pg 1.6.3, json 2.21.2 and PostgreSQL 18.7 on Linux. The adapter depends on Rails internals.
 
 Install Kyber built for your PostgreSQL server. We tested [Kyber v0.1.1](https://github.com/reylosql/kyber/tree/9d96e6d2ef909a47b82af513620fa5b323dd2905). The gem uses the SQL functions and validates their responses rather than checking a version string. Other builds are untested. Enable `wal_level=logical`, provision workers and replication slots, bound and monitor retained WAL and have the administrator run `CREATE EXTENSION kyber` in each database.
 
@@ -118,5 +130,11 @@ bundle exec gem build kyber-rails.gemspec
 ```
 
 Check the built gem outside Bundler with two clean gem homes. Install the gem and its runtime dependencies in the first, then run `ruby test/support/installed.rb core`. In the second, install the gem and Rails with Active Record and Action Cable, then run `ruby test/support/installed.rb rails`. Set `GEM_HOME` and `GEM_PATH` for each run; do not add the checkout to the load path.
+
+## Release and recovery
+
+CI never publishes. After the push CI for the intended `main` commit succeeds, an authorized maintainer can run **Publish gem** on `u1-liquid/kyber-rails` from `main`. Enter the exact gemspec `expected_version` (currently `0.1.0`), explicitly choose `publish` and leave `original_sha256` blank. Only the publish job has package write permission. It uses the workflow `GITHUB_TOKEN` and an explicit `--host https://rubygems.pkg.github.com/u1-liquid`. Save the commit, version and SHA256 printed before upload.
+
+If upload or verification fails, do not rerun publication. Check the original run log and package access. Dispatch a new run in the default `verify` mode with the same version and the original lowercase `original_sha256`, not a rebuild's hash. Use a `main` revision with that gemspec version. Verification reads the registry, checks the downloaded bytes against the original digest and loads the installed gem outside Bundler. Check the reported link and visibility; the workflow does not change access. If the digest is missing, the version is absent or the bytes differ, stop and reconcile with the package owner before considering another release.
 
 MIT; see LICENSE.txt. Test vectors in `test/conformance` retain their upstream license.

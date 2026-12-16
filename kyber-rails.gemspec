@@ -2,6 +2,8 @@ Gem::Specification.new do |spec|
   spec.name = "kyber-rails"
   spec.version = "0.1.0"
   spec.authors = [ "u1-liquid" ]
+  spec.homepage = "https://github.com/u1-liquid/kyber-rails"
+  spec.metadata["github_repo"] = "ssh://github.com/u1-liquid/kyber-rails"
   spec.summary = "Live PostgreSQL queries for Ruby, Active Record and Action Cable"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.3"
