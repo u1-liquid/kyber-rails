@@ -7,10 +7,21 @@ module Kyber
 
       private
 
-      def stream_from_query(relation, policy: nil, context: nil)
-        raise InvalidQuery if @kyber_armed || subscription_confirmation_sent? || subscription_rejected? || unsubscribed?
-        @kyber_armed = true
-        query = Query.compile(relation)
+      def stream_from_query(relation, stream: "default", settings: {}, role: nil, **authorization)
+        raise InvalidQuery if subscription_confirmation_sent? || subscription_rejected? || unsubscribed?
+        @kyber_pending ||= {}
+        raise InvalidQuery unless stream.is_a?(String) && !stream.empty? && !@kyber_pending.key?(stream)
+        query = Query.compile(relation, settings: settings, role: role)
+        options = authorization.empty? ? {policy: nil, context: nil, keys: []} : kyber_access(**authorization)
+        @kyber_pending[-stream] = [query, options.merge(alive: method(:kyber_live?))]
+        nil
+      rescue StandardError
+        @kyber_pending = nil
+        reject
+        nil
+      end
+
+      def kyber_access(policy:, context:)
         raise InvalidQuery unless context.instance_of?(Hash) && !context.empty?
         frozen_context = context.to_h do |key, value|
           raise InvalidQuery unless key.is_a?(Symbol)
@@ -27,24 +38,29 @@ module Kyber
           key.dup.freeze
         end.uniq.freeze
         raise InvalidQuery unless policy.ready?.equal?(true) && policy.call(**frozen_context).equal?(true)
-        @kyber_pending = [query, {policy: policy, context: frozen_context, keys: keys, alive: method(:kyber_live?)}]
-        nil
-      rescue StandardError
-        @kyber_pending = nil
-        reject
-        nil
+        {policy: policy, context: frozen_context, keys: keys}
       end
 
       def transmit_subscription_confirmation
         super
         return unless @kyber_pending && subscription_confirmation_sent?
-        handle = (@kyber_gate ||= Mutex.new).synchronize do
+        (@kyber_gate ||= Mutex.new).synchronize do
           return unless @kyber_pending && kyber_live?
-          query, options = @kyber_pending
+          pending = @kyber_pending
           @kyber_pending = nil
-          @kyber_handle = Registry.start(query, **options, &method(:write_kyber))
+          @kyber_handles = []
+          pending.each do |stream, (query, options)|
+            handle = Registry.start(query, **options) do |frame, &claim|
+              write_kyber(frame.merge("stream" => stream), &claim)
+            end
+            raise InvalidQuery unless handle
+            @kyber_handles << handle
+          end
+        rescue StandardError
+          @kyber_handles.each(&:stop)
+          @kyber_handles.clear
+          pending.each_key { |stream| write_kyber(Reader::ERROR.merge("stream" => stream)) }
         end
-        write_kyber(Reader::ERROR) unless handle
       end
 
       def kyber_live?
@@ -58,7 +74,7 @@ module Kyber
         return false unless kyber_live?
         envelope = {identifier: identifier, message: frame}
         if ActiveSupport::JSON.encode(envelope).bytesize > Result::MAX_BYTES
-          return false if frame == Reader::ERROR || frame == Reader::RESET
+          return false if %w[error reset].include?(frame["type"])
           return :oversized
         end
         return false unless kyber_live?
@@ -80,8 +96,8 @@ module Kyber
       def stop_kyber
         (@kyber_gate ||= Mutex.new).synchronize do
           @kyber_pending = nil
-          @kyber_handle&.stop
-          @kyber_handle = nil
+          @kyber_handles&.each(&:stop)
+          @kyber_handles = nil
         end
       end
     end

@@ -1,7 +1,19 @@
 require "test_helper"
 require "support/app"
+require "support/cable_client"
+require "puma"
 
 class Score < ApplicationRecord; end
+
+class LeaderboardChannel < ActionCable::Channel::Base
+  include Kyber::Rails::Channel
+
+  def subscribed
+    scope = Score.select("player, sum(points)::int AS total").group(:player).order("total DESC, player").limit(2)
+    stream_from_query(scope, stream: "leaders")
+    stream_from_query(scope.limit(1), stream: "winner")
+  end
+end
 
 class LeaderboardTest < Minitest::Test
   SQL = "SELECT player, sum(points)::int AS total FROM scores GROUP BY player ORDER BY total DESC, player LIMIT 2"
@@ -59,6 +71,37 @@ class LeaderboardTest < Minitest::Test
         assert_equal oracle.exec(SQL).values, rows.map { |row| row.map(&:to_s) }
       end
     end
+  end
+
+  def test_websocket
+    Database.reset!
+    server = Puma::Server.new(App.instance)
+    server.add_tcp_listener("127.0.0.1", 0)
+    server.run
+    socket = CableClient.new(server.connected_ports.first, CableConnection::SESSIONS.fetch(1))
+    receive = -> { socket.receive(Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10) }
+    assert_equal "welcome", receive.call.fetch("type")
+    id = socket.subscribe(room_id: 11, channel: "LeaderboardChannel")
+    assert_equal "confirm_subscription", receive.call.fetch("type")
+    PG.connect(Database.params("kyber_reader")) do |oracle|
+      2.times do |rev|
+        Database.writer.exec("INSERT INTO scores VALUES ('Jo',25),('Ada',5)") if rev == 1
+        expected = oracle.exec(SQL).values
+        2.times do
+          envelope = receive.call
+          assert_equal id, envelope.fetch("identifier")
+          warn "cable #{envelope.inspect}"
+          assert_equal rev, envelope.fetch("message").fetch("rev")
+          assert_nil socket.consume(envelope)
+        end
+        assert_equal expected, socket.streams.fetch("leaders").fetch(:rows)
+        assert_equal expected.take(1), socket.streams.fetch("winner").fetch(:rows)
+      end
+    end
+  ensure
+    socket&.close
+    server&.stop(true)
+    ActionCable.server.restart
   end
 
   def test_relation
