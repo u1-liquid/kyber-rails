@@ -42,18 +42,17 @@ module Kyber
             settings.each do |name, value|
               raise InvalidQuery unless db.select_value("SELECT pg_catalog.current_setting(#{db.quote(name)}, true)") == value
             end
+            owner = relation.model
             executor = lambda do |checking, &work|
               runner = proc do
                 next work.call unless checking
-                owner = pool.connection_class
-                check = proc do
+                ::ActiveRecord::Base.connected_to(role: pool.role, shard: pool.shard) do
                   raise InvalidQuery unless owner.connection_pool.equal?(pool)
                   pool.with_connection do |connection|
                     raise InvalidQuery if connection.transaction_open?
                     connection.uncached(&work)
                   end
                 end
-                owner.abstract_class? || owner == ::ActiveRecord::Base ? owner.connected_to(role: pool.role, shard: pool.shard, &check) : check.call
               end
               defined?(::Rails.application) && ::Rails.application ? ::Rails.application.executor.wrap(&runner) : runner.call
             end

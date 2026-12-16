@@ -119,6 +119,11 @@ class CableClient
     raise "rows" unless rows.is_a?(Array) && rows.all? do |row|
       row.is_a?(Array) && row.size == cols.size && row.all? { |cell| cell.nil? || cell.is_a?(String) }
     end
+    if @channel == "MessagesChannel"
+      raise "projection" unless stream == "default" && cols.map(&:first) == %w[id body created_at] && rows.size <= 50
+      raise "invalid ids" unless rows.map(&:first).all?(String) && rows.uniq(&:first).size == rows.size
+    end
+    @retries = 0 if frame["type"] == "snapshot"
     @streams[stream] = {cols: cols, rows: rows, rev: frame.fetch("rev")}
     @rows = rows.map { |row| cols.map(&:first).zip(row).to_h } if stream == "default"
   end

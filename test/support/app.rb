@@ -137,7 +137,7 @@ if $PROGRAM_NAME == __FILE__
     parent = registry.current
     pid = fork do
       at_exit do
-        raise "exit did not release reader" unless registry.size.zero? && !registry.current.instance_variable_get(:@reader)
+        raise "exit did not release reader" unless registry.size.zero? && !registry.current.instance_variable_get(:@readers).values.first
         ActiveRecord::Base.connection_handler.clear_all_connections!
       end
       raise "inherited registry" if registry.current.equal?(parent)
@@ -148,7 +148,7 @@ if $PROGRAM_NAME == __FILE__
       registry.start(query, policy: RoomAccess, context: context, keys: RoomAccess.keys(**context), alive: -> { true }) do |frame|
         frames << frame
       end
-      raise "missing child snapshot" unless frames.pop(timeout: 15)&.fetch("rows") == [{"id" => "50"}]
+      raise "missing child snapshot" unless frames.pop(timeout: 15)&.fetch("rows") == [["50"]]
       raise "inactive child" unless registry.size == 1
       exit 0
     end
@@ -164,7 +164,7 @@ if $PROGRAM_NAME == __FILE__
     STDOUT.sync = true
     puts JSON.generate([server.connected_ports.first, CableConnection::SESSIONS.fetch(1)])
     while STDIN.gets
-      reader = Kyber::Rails::Registry.current.instance_variable_get(:@reader)
+      reader = Kyber::Rails::Registry.current.instance_variable_get(:@readers).values.first
       raise "peer reader did not retire" if reader && !reader.thread.join(8)
       puts Kyber::Rails::Registry.size
     end

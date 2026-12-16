@@ -27,6 +27,7 @@ module Kyber
       UNSUBSCRIBE = "SELECT kyber.unsubscribe($1::bigint)"
       class Deadline < StandardError; end
       class Unavailable < StandardError; end
+      class Transient < StandardError; end
 
       def initialize(params, connector, clock, predecessor = nil, limits = Client::DEFAULTS)
         @limits = limits
@@ -56,6 +57,26 @@ module Kyber
             end
           end
         end
+        run_session
+      rescue ThreadError
+        fail_group(ERROR)
+        if @workers.empty?
+          @sends.close
+          while (attempt = @sends.pop)
+            deliver(attempt)
+          end
+        end
+      rescue Deadline, Unavailable
+        fail_group(ERROR)
+      rescue StandardError
+        fail_group(@listening ? RESET : ERROR)
+      ensure
+        close
+      end
+
+      private
+
+      def run_session
         connect
         version = command(VERSION).first
         raise Unavailable unless version && version.values_at("extversion", "version") == %w[0.1.1 0.1.1]
@@ -87,24 +108,27 @@ module Kyber
             consume(page)
           end
         end
-      rescue ThreadError
-        fail_group(ERROR)
-        # If the first sender failed to launch, no PG session exists yet.
-        if @workers.empty?
-          @sends.close
-          while (attempt = @sends.pop)
-            deliver(attempt)
-          end
-        end
-      rescue Deadline, Unavailable
-        fail_group(ERROR)
-      rescue StandardError
-        fail_group(@listening ? RESET : ERROR)
-      ensure
-        close
+      rescue PG::ConnectionBad, PG::UnableToSend, Transient
+        fence
+        raise if (@retries = @retries.to_i + 1) > 3 || @closing
+        @usable = @listening = false
+        @pg&.finish unless @pg&.finished?
+        retry
       end
 
-      private
+      def fence(epoch: @epoch, lease: @lease)
+        @gate.synchronize do
+          @attempts.each { |a| a.invalidate(now) if a.active? }
+          if epoch != @epoch
+            @registered.each_value { |a| a.id = a.result = nil }
+            @registered.clear
+            @retired.clear
+            @after = 0
+          end
+        end
+        @epoch, @lease = epoch, lease
+        @publication = Publication.new(clock: @clock, bytes: @limits[:publication_bytes], timeout: @limits[:publication_timeout])
+      end
 
       def now = @clock.call
 
@@ -167,6 +191,7 @@ module Kyber
         @usable = true
         drain
         if failure
+          raise Transient if %w[53200 57P01 08006].include?(failure.first)
           raise Unavailable unless sql == SUBSCRIBE
           @registration_pending = false
           return failure
@@ -242,14 +267,19 @@ module Kyber
         raise ProtocolError unless tuples.one?
         id, epoch, lease = tuples.first.values_at("id", "epoch", "lease").map { |value| Integer(value, 10) }
         raise ProtocolError unless id.positive? && !@registered.key?(id) && !@retired.include?(id)
-        @registered[id] = a
         @registration_pending = false
-        @epoch ||= epoch
-        @lease ||= lease
-        raise ProtocolError unless epoch.positive? && epoch == @epoch && lease.positive? && lease == @lease
+        raise ProtocolError unless epoch.positive? && lease.positive?
+        if @epoch && epoch != @epoch
+          fence(epoch: epoch, lease: lease)
+        elsif @lease && lease > @lease
+          fence(lease: lease)
+        end
+        @epoch, @lease = epoch, [@lease.to_i, lease].max
+        @registered[id] = a
         @gate.synchronize do
           a.id = id
           a.result = Result.new(limit: @limits[:rows], bytes: @limits[:bytes])
+          a.invalidate(now) if lease < @lease
           a.granted = false unless generation == a.generation
         end
 
@@ -295,12 +325,24 @@ module Kyber
           raw = row.fetch("body")
           if sub.zero? || seq.zero?
             raise ProtocolError unless sub.zero? && seq.zero?
-            control(JSON.parse(raw, allow_duplicate_key: false))
+            return if control(JSON.parse(raw, allow_duplicate_key: false))
+            next
+          end
+          if sub == -1
+            proof = JSON.parse(raw, allow_duplicate_key: false)
+            raise ProtocolError unless proof["processed"] && proof["told"].is_a?(Integer)
+            return fence(lease: proof["told"]) if proof["told"] > @lease
             next
           end
           raise ProtocolError if seq.negative?
           next if seq <= @after
-          records = @publication.accept(seq, sub, raw)
+          begin
+            records = @publication.accept(seq, sub, raw)
+          rescue ProtocolError
+            raise unless sub == -2
+            @after = seq
+            return fence
+          end
           publish(records) if records
           @after = seq
         end
@@ -308,10 +350,17 @@ module Kyber
 
       def control(data)
         raise Unavailable if data["failed"]
-        raise ProtocolError if data.key?("epoch") && !@epoch.eql?(data["epoch"])
+        if data.key?("epoch") && !@epoch.eql?(data["epoch"])
+          raise ProtocolError unless data["epoch"].is_a?(Integer) && data["epoch"].positive?
+          fence(epoch: data["epoch"], lease: nil)
+          return true
+        end
         waiting = data["waiting"]
         return if !data.key?("expired") && (waiting == true || waiting.is_a?(Hash))
-        raise ProtocolError unless data["expired"] == true && data["epoch"] == @epoch && data["told"].is_a?(Integer) && data["told"] <= @lease
+        raise ProtocolError unless data["expired"] == true && data["epoch"] == @epoch && data["told"].is_a?(Integer)
+        return false if data["told"] <= @lease
+        fence(lease: data["told"])
+        true
       end
 
       def publish(records)
@@ -329,15 +378,21 @@ module Kyber
             end
             raise SizeError if JSON.generate(body).bytesize > @limits[:bytes]
             staged[a] = a.result.apply(body)
+            a.bad_wholes = 0
+            @retries = 0
           rescue SizeError
             failed[a] = ERROR
           rescue ProtocolError
-            failed[a] = RESET
+            a.bad_wholes += 1 if body.key?("rows")
+            failed[a] = a.bad_wholes >= 3 ? ERROR : :repair
           end
         end
         drain
         @gate.synchronize do
-          failed.each { |a, frame| a.terminate(frame) if a.granted }
+          failed.each do |a, frame|
+            next unless a.granted
+            frame == :repair ? a.invalidate(now) : a.terminate(frame)
+          end
           staged.each do |a, rows|
             next unless a.active? && a.granted
             if a.whole_by && now >= a.whole_by

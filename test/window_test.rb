@@ -1,53 +1,38 @@
 require "test_helper"
-require "json"
 
 class WindowTest < Minitest::Test
-  Window = Kyber::Rails::Window
+  include DigestFixture
+  def setup
+    @result = Kyber::Rails::Result.new
+    @window = Kyber::Rails::Window.new
+  end
+
+  def state(n, rows, edits = nil)
+    payload = edits ? {"edits" => edits} : {"cols" => [["v", 25], ["v", 25]], "rows" => rows}
+    @result.apply(payload.merge("n" => n, "digest" => fixture_digest(rows)))
+  end
 
   def test_reconstruct_window
-    expected_messages = <<~JSONL.lines.map { |line| JSON.parse(line) }
-      {"type":"snapshot","rev":0,"rows":[{"id":"2","body":"B","created_at":"2026-12-16 10:00:00"},{"id":"1","body":"A","created_at":"2026-12-16 10:00:00"}]}
-      {"type":"delta","rev":1,"remove":["1"],"upsert":[{"id":"3","body":"C","created_at":"2026-12-16 10:00:00"}],"order":["3","2"]}
-      {"type":"delta","rev":2,"remove":[],"upsert":[{"id":"2","body":"B!","created_at":"2026-12-16 10:00:00"}],"order":["3","2"]}
-      {"type":"delta","rev":3,"remove":["3"],"upsert":[{"id":"1","body":"A","created_at":"2026-12-16 10:00:00"}],"order":["2","1"]}
-    JSONL
-    a, b, c, edited = %w[A B C B!].zip(%w[1 2 3 2]).map do |body, id|
-      {"id" => id, "body" => body, "created_at" => "2026-12-16 10:00:00"}
+    a, b, c, edited = [%w[1 A], %w[2 B], %w[3 C], %w[2 B!]]
+    rows = @window.accept(state(1, [b, a])).fetch("rows").dup
+    [[[c, b], 1, 0, c], [[c, edited], 1, 1, edited], [[edited, a], 0, 1, a]].each_with_index do |(expected, i, j, row), index|
+      edits = [["r", i], ["a", j, row]]
+      frame = @window.accept(state(index + 2, expected, edits))
+      assert_equal({"type" => "delta", "rev" => index + 1, "edits" => edits}, frame)
+      rows.delete_at(frame["edits"][0][1])
+      rows.insert(*frame["edits"][1].drop(1))
+      assert_equal expected, rows
     end
-    states = [[b, a], [c, b], [c, edited], [edited, a]]
-    window = Window.new
-    frames = states.map { |rows| window.accept(rows) }
-    assert_equal expected_messages, frames
-    by_id = {}
-    rebuilt = frames.map do |frame|
-      frame.fetch("remove", []).each { |id| by_id.delete(id) }
-      (frame["rows"] || frame.fetch("upsert")).each { |row| by_id[row.fetch("id")] = row }
-      frame.fetch("order", by_id.keys).map { |id| by_id.fetch(id) }
-    end
-    assert_equal states, rebuilt
-    assert_equal [%w[2 1], %w[3 2], %w[3 2], %w[2 1]], rebuilt.map { |rs| rs.map { |r| r.fetch("id") } }
-    assert_equal "B!", rebuilt.last.first.fetch("body")
-    assert_nil window.accept(rebuilt.last)
-    assert_equal({"type" => "snapshot", "rev" => 0, "rows" => []}, Window.new.accept([]))
   end
 
-  def test_reorder_only
-    rows = %w[2 1].map { |id| {"id" => id} }
-    window = Window.new
-    window.accept(rows)
-    assert_nil window.accept(rows)
-    frame = window.accept(rows.reverse)
-    assert_equal [[], [], %w[1 2], 1], frame.values_at("remove", "upsert", "order", "rev")
-  end
-
-  def test_invalid_keys_and_frame_mutation_do_not_damage_baseline
-    window = Window.new
-    row = {"id" => "9007199254740993", "body" => +"original"}
-    frame = window.accept([row])
-    frame.fetch("rows").first.fetch("body").replace("other")
-    assert_raises(ArgumentError) { window.accept([row, row]) }
-    assert_raises(ArgumentError) { window.accept([{"id" => nil}]) }
-    assert_nil window.accept([{"id" => "9007199254740993", "body" => "original"}])
-    assert_equal ["9007199254740993"], window.accept([]).fetch("remove")
+  def test_reorder_and_skipped_base
+    a, b = [[nil, "A"], ["9007199254740993", "B"]]
+    first = @window.accept(state(1, [a, a, b]))
+    assert_raises(FrozenError) { first["rows"][2][1].replace("bad") }
+    moved = state(2, [b, a, a], [["m", 2, 0]])
+    assert_equal [["m", 2, 0]], @window.accept(moved).fetch("edits")
+    assert_nil @window.accept(moved)
+    state(3, [a, a], [["r", 0]])
+    assert_equal ["snapshot", 2, []], @window.accept(state(4, [], [["r", 0], ["r", 0]])).values_at("type", "rev", "rows")
   end
 end

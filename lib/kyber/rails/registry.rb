@@ -61,13 +61,14 @@ module Kyber
     class Reader
       class Attempt
         attr_reader :query, :policy, :context, :keys, :alive, :emit, :generation
-        attr_accessor :id, :result, :window, :rows, :terminal, :checking, :sending,
+        attr_accessor :id, :result, :window, :rows, :terminal, :checking, :sending, :bad_wholes,
                       :granted, :stopped, :first_by, :whole_by, :check_by, :send_by
 
         def initialize(query, policy, context, keys, alive, emit, now)
           @query, @policy, @context, @keys, @alive, @emit = query, policy, context, keys, alive, emit
           @window = Window.new
           @generation = 0
+          @bad_wholes = 0
           @first_by = now + query.limits[:first_timeout]
           @check_by = now + query.limits[:operation_timeout]
         end

@@ -135,7 +135,7 @@ class E2ETest < Minitest::Test
     @release&.push(true)
     @clients.each(&:close)
     stop_peer if @peer
-    reader = Registry.current.instance_variable_get(:@reader)
+    reader = Registry.current.instance_variable_get(:@readers).values.first
     assert reader.thread.join(10) if reader
     counts(0)
   ensure
@@ -190,13 +190,13 @@ class E2ETest < Minitest::Test
       UPDATE messages SET secret='hidden' WHERE id=50;
     SQL
     insert = change(client, 1, "INSERT INTO messages(id,room_id,body,created_at) VALUES(51,$1,'C','2026-12-16 10:00:00')")
-    assert_equal ["1"], insert.fetch("remove")
-    assert_equal ["51"], insert.fetch("upsert").pluck("id")
+    assert_includes insert.fetch("edits"), ["r", 49]
+    assert_equal ["51"], insert.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
     edit = change(client, 2, "UPDATE messages SET body='B!' WHERE room_id=$1 AND id=50")
-    assert_equal ["50"], edit.fetch("upsert").pluck("id")
+    assert_equal ["50"], edit.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
     deletion = change(client, 3, "DELETE FROM messages WHERE room_id=$1 AND id=51")
-    assert_equal ["51"], deletion.fetch("remove")
-    assert_equal ["1"], deletion.fetch("upsert").pluck("id")
+    assert_includes deletion.fetch("edits"), ["r", 0]
+    assert_equal ["1"], deletion.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
     change(client, 4, "UPDATE messages SET created_at='2026-12-16 11:00:00' WHERE room_id=$1 AND id=1")
     assert_equal "1", client.rows.first.fetch("id")
     assert_nil denied.receive(now)
@@ -288,7 +288,7 @@ class E2ETest < Minitest::Test
     connection, error = CableProbe.failure.pop(timeout: deadline - now)
     assert_instance_of RaisingChannel::Failure, error
     reads = total(:read)
-    assert Registry.current.instance_variable_get(:@reader).thread.join(deadline - now)
+    assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(deadline - now)
     counts(0)
     assert_equal [0, 1, reads], [total(:callback), total(:unsubscribe), total(:read)]
     refute connection.__send__(:websocket).alive?
@@ -307,15 +307,16 @@ class E2ETest < Minitest::Test
       SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid=$1 AND datname=current_database()
         AND application_name='kyber-rails-reader' AND usename='kyber_reader'
     SQL
-    clients.each do |client|
-      assert_equal({"identifier" => client.identifier, "message" => {"type" => "reset"}}, client.receive(started + 10))
-    end
-    assert Registry.current.instance_variable_get(:@reader).thread.join(10)
-    assert_equal 0, Registry.size
-    assert_equal 2, CableProbe.events.count { |event| event == [:write, "reset"] }
-    warn "reader lost; two resets; before recovery=#{Database.counts.inspect}"
-    change(peer, 1, "UPDATE messages SET body='peer survivor' WHERE room_id=$1 AND id=50")
+    @writer.exec("UPDATE messages SET body='recovered' WHERE id=50")
+    clients.each { |client| data(client, 1, started + 15) }
+    assert_equal 2, Registry.size
+    assert_equal 0, CableProbe.events.count { |event| event == [:write, "reset"] }
+    assert_equal 2, total(:listen)
+    data(peer, 1)
+    change(peer, 2, "UPDATE messages SET body='peer survivor' WHERE room_id=$1 AND id=50")
+    clients.each { |client| data(client, 2) }
     clients.each(&:unsubscribe)
+    assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(10)
     old = clients.first.identifier
     offset = CableProbe.events.size
     replacement = watch(clients.first, 11)
@@ -324,8 +325,8 @@ class E2ETest < Minitest::Test
     assert_equal [:listen, :subscribe, :write], order
     assert_equal [:policy, :listen, :policy, :subscribe], CableProbe.events.drop(offset).map(&:first).select { |e| [:policy, :listen, :subscribe].include?(e) }
     replacement.unsubscribe
-    assert Registry.current.instance_variable_get(:@reader).thread.join(10)
-    assert_equal 1, total(:unsubscribe)
+    assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(10)
+    assert_equal 5, total(:unsubscribe)
     peer.unsubscribe
     peer_retired(now + 10)
     assert_equal [0, 0], Database.counts.last(2)
@@ -364,15 +365,14 @@ class E2ETest < Minitest::Test
     define_method("test_invalid_projection_#{kind}") do
       client = watch(connect, 11)
       id = client.identifier
-      order = client.rows.pluck("id")
-      row = client.rows.first.dup
+      row = client.streams.fetch("default")[:rows].first.dup
       case kind
-      when :overflow then order << (row["id"] = "51")
-      when :missing then row = row.slice("id")
-      when :extra then row["secret"] = "not projected"
-      when :nontext then row["body"] = 12
+      when :overflow then row[0] = "51"
+      when :missing then row.pop
+      when :extra then row << "not projected"
+      when :nontext then row[1] = 12
       end
-      patch = {"type" => "delta", "rev" => 1, "remove" => [], "upsert" => [row], "order" => order}
+      patch = {"stream" => "default", "type" => "delta", "rev" => 1, "edits" => [["a", 0, row]]}
       assert_equal 0.25, client.consume("identifier" => id, "message" => patch)
       assert_nil client.rows
       assert_nil client.identifier
@@ -390,7 +390,7 @@ class E2ETest < Minitest::Test
   def test_client_recovery
     client = watch(connect, 11)
     stale = client.identifier
-    gap = {"identifier" => stale, "message" => {"type" => "delta", "rev" => 2}}
+    gap = {"identifier" => stale, "message" => {"stream" => "default", "type" => "delta", "edits" => [], "rev" => 2}}
     assert_equal 0.25, client.consume(gap)
     assert_nil client.rows
     retire(1, 0)
@@ -525,7 +525,7 @@ class E2ETest < Minitest::Test
   end
 
   def unavailable(client, deadline)
-    assert_equal({"identifier" => client.identifier, "message" => {"type" => "error", "code" => "unavailable"}}, client.receive(deadline))
+    assert_equal({"identifier" => client.identifier, "message" => {"type" => "error", "code" => "unavailable", "stream" => "default"}}, client.receive(deadline))
   end
 
   def peer_watch
@@ -560,7 +560,7 @@ class E2ETest < Minitest::Test
   def retire(number, remaining)
     deadline = now + 10
     number.times { assert CableProbe.retired.pop(timeout: deadline - now), "retirement timed out" }
-    assert Registry.current.instance_variable_get(:@reader).thread.join(deadline - now) if remaining.zero?
+    assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(deadline - now) if remaining.zero?
     counts(remaining)
   end
 
@@ -619,7 +619,7 @@ class E2ETest < Minitest::Test
     assert_equal revision, frame["rev"], frame["type"]
     client.apply(frame)
     assert_equal Database.expected_rows(client.room_id), client.rows
-    warn "room=#{client.room_id} #{frame['type']} rev=#{revision} count=#{client.rows.size} first=#{client.rows.first&.fetch('id')} remove=#{frame['remove']} upsert=#{frame['upsert']&.pluck('id')} oracle=match"
+    warn "room=#{client.room_id} #{frame['type']} rev=#{revision} count=#{client.rows.size} first=#{client.rows.first&.fetch('id')} oracle=match"
     frame
   end
 end

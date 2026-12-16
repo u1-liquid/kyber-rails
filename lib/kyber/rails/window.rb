@@ -8,7 +8,7 @@ module Kyber
       def accept(state)
         return if @previous && @previous.cols == state.cols && @previous.rows == state.rows
 
-        frame = if state.edits && @previous && state.base.equal?(@previous.rows)
+        frame = if state.edits && @previous && state.cols == @previous.cols && state.base == @previous.rows
           {"type" => "delta", "edits" => state.edits}
         else
           {"type" => "snapshot", "cols" => state.cols, "rows" => state.rows}
