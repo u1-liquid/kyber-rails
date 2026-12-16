@@ -1,0 +1,21 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #edf3ef; color: #173e38; font: 1rem/1.5 system-ui, sans-serif; display: grid; place-items: center; min-height: 100dvh }
+main { width: min(100%, 42rem); height: min(100dvh, 44rem); display: grid; grid-template-rows: auto 1fr auto; background: white; border-radius: 1.25rem; box-shadow: 0 1rem 4rem #18363112 }
+header, form { padding: 1.25rem 6% }
+header, form div { display: flex; justify-content: space-between; align-items: center; gap: .6rem }
+h1, p, ol { margin: 0 }
+small { letter-spacing: .18em; font-weight: bold; color: #506c68 }
+#status { background: #fff0da; padding: .3rem .8rem; border-radius: 2rem; font-size: .875rem }
+#status.live, li.mine { background: #d5f5e7 }
+#history { overflow-y: auto; border-block: 1px solid #e2ebe7; padding: 1rem 6% }
+#empty { text-align: center; margin: 15% auto; max-width: 18rem; color: #506c68 }
+ol { padding: 0; list-style: none }
+li { margin: .6rem 0; padding: .65rem 1rem; width: fit-content; max-width: 85%; border-radius: 1rem 1rem 1rem .2rem; background: #f1f4f7; overflow-wrap: anywhere; white-space: pre-wrap }
+li.mine { margin-left: auto; border-radius: 1rem 1rem .2rem 1rem }
+strong { font-size: .875rem }
+form div { margin-top: .5rem }
+input, button { padding: .8rem; font: inherit; border-radius: .75rem; border: 1px solid #a5bcb6 }
+input { min-width: 0; flex: 1 }
+button { border: none; background: #116356; color: white; cursor: pointer; padding-inline: 1.3rem }
+button:disabled { opacity: .5; cursor: default }
+[role=alert] { color: #9c3022 }

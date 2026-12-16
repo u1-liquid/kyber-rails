@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <%= csrf_meta_tags %>
+  <title>Kyber · Lobby</title>
+  <link rel="stylesheet" href="/chat.css">
+  <script type="module" src="/chat.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div><small>KYBER / RAILS</small><h1>Lobby</h1></div>
+      <span id="status" role="status">Connecting</span>
+    </header>
+    <div id="history" tabindex="0" aria-label="Message history">
+      <ol aria-live="polite"></ol>
+      <p id="empty" hidden>Start the conversation. Open a private window to join as another guest.</p>
+    </div>
+    <form>
+      <label for="body">Message</label> as <strong id="guest"><%= @guest %></strong>
+      <div><input id="body" required maxlength="500" autocomplete="off" placeholder="Say hello…"><button disabled>Send</button></div>
+      <span role="alert"></span>
+    </form>
+  </main>
+</body>
+</html>

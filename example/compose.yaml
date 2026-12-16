@@ -1,0 +1,31 @@
+name: kyber-chat
+services:
+  db:
+    build: ./db
+    environment:
+      POSTGRES_DB: chat
+      POSTGRES_PASSWORD: local-admin-only
+    command: [postgres, -c, wal_level=logical, -c, max_slot_wal_keep_size=256MB, -c, timezone=UTC, -c, jit=off]
+    volumes:
+      - data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U postgres -d chat && psql -U postgres -d chat -Atc 'SELECT kyber.version() FROM rooms LIMIT 1' | grep -Fx 0.1.1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  web:
+    build:
+      context: ..
+      dockerfile: example/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: [CMD, curl, -fsS, "http://127.0.0.1:3000/"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+volumes:
+  data:
