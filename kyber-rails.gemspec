@@ -9,6 +9,6 @@ Gem::Specification.new do |spec|
   spec.add_dependency "actioncable", "8.1.1"
   spec.add_dependency "activerecord", "8.1.1"
   spec.add_dependency "railties", "8.1.1"
-  spec.add_dependency "pg", "~> 1.6.0"
+  spec.add_dependency "pg", ">= 1.6", "< 1.8"
   spec.add_dependency "json", "~> 2.21"
 end
