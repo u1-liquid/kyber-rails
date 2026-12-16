@@ -5,33 +5,17 @@ module Kyber
         @revision = -1
       end
 
-      def accept(rows)
-        current = {}
-        rows.each do |row|
-          id = row["id"]
-          raise ArgumentError unless id.is_a?(String) && !current.key?(id)
+      def accept(state)
+        return if @previous && @previous.cols == state.cols && @previous.rows == state.rows
 
-          current[id] = row.transform_values { |value| value && -value }.freeze
-        end
-        order = current.keys
-        return if @previous == current && @previous.keys == order
-
-        frame = if @previous
-          changed = current.reject { |id, row| @previous[id] == row }
-          {"type" => "delta", "remove" => @previous.keys - order,
-           "upsert" => copy_rows(changed), "order" => order}
+        frame = if state.edits && @previous && state.base.equal?(@previous.rows)
+          {"type" => "delta", "edits" => state.edits}
         else
-          {"type" => "snapshot", "rows" => copy_rows(current)}
+          {"type" => "snapshot", "cols" => state.cols, "rows" => state.rows}
         end
-        @previous = current.freeze
+        @previous = state
         frame["rev"] = @revision += 1
         frame
-      end
-
-      private
-
-      def copy_rows(index)
-        index.values.map { |row| row.transform_values(&:dup) }
       end
     end
   end

@@ -169,7 +169,9 @@ module Kyber
           attempt.generation if attempt.active? && attempt.check_by && now < attempt.check_by
         end
         allowed = false
-        if generation
+        if generation && !attempt.policy
+          allowed = true
+        elsif generation
           allowed = execute do
             attempt.policy.ready?.equal?(true) && attempt.policy.call(**attempt.context).equal?(true)
           end

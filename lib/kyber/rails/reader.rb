@@ -8,8 +8,8 @@ module Kyber
       RESET = {"type" => "reset"}.freeze
       VERSION = "SELECT extversion, kyber.version() AS version FROM pg_extension WHERE extname='kyber'"
       SUBSCRIBE = <<~SQL.freeze
-        SELECT id, epoch, lease FROM kyber.subscribe($1::bigint, $2::text, NULL,
-          ARRAY['search_path','public','TimeZone','UTC','DateStyle','ISO, MDY']::text[])
+        SELECT id, epoch, lease FROM kyber.subscribe($1::bigint, $2::text, $3::text[],
+          $4::text[], pg_catalog.quote_ident($5::text)::regrole)
       SQL
       NEXT_PAGE = "SELECT seq, sub, body FROM kyber.next($1::bigint, $2::bigint, $3::integer, $4::bigint)"
       UNSUBSCRIBE = "SELECT kyber.unsubscribe($1::bigint)"
@@ -201,7 +201,7 @@ module Kyber
         return stop(a) unless a.live?
         return unless @gate.synchronize { a.active? && a.granted && a.generation == generation }
         @registration_pending = true
-        tuples = command(SUBSCRIBE, [@channel, a.query.sql])
+        tuples = command(SUBSCRIBE, [@channel, a.query.sql, a.query.params, a.query.settings, a.query.role])
         raise ProtocolError unless tuples.one?
         id, epoch, lease = tuples.first.values_at("id", "epoch", "lease").map { |value| Integer(value, 10) }
         raise ProtocolError unless id.positive? && !@registered.key?(id) && !@retired.include?(id)
@@ -212,7 +212,7 @@ module Kyber
         raise ProtocolError unless epoch.positive? && epoch == @epoch && lease.positive? && lease == @lease
         @gate.synchronize do
           a.id = id
-          a.result = Result.new(columns: a.query.columns, limit: a.query.limit)
+          a.result = Result.new(**a.query.limits)
           a.granted = false unless generation == a.generation
         end
       end

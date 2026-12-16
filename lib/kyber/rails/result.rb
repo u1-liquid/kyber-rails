@@ -22,11 +22,10 @@ module Kyber
         format("%d:%016x:%016x:%016x", rows.length, hashes.reduce(0, :^), hashes.first || 0, hashes.last || 0)
       end
 
-      def initialize(columns:, limit:)
-        @columns = columns
-        @names = columns.map(&:first)
-        @id = @names.index("id")
-        @limit = limit
+      State = Data.define(:cols, :rows, :base, :edits)
+
+      def initialize(limit: 100_000, bytes: MAX_BYTES)
+        @limit, @bytes = limit, bytes
       end
 
       def apply(body)
@@ -34,36 +33,39 @@ module Kyber
         n = body["n"]
         raise ProtocolError unless n.is_a?(Integer) && n.positive?
 
+        columns = @columns
         rows = if body.key?("edits")
           raise ProtocolError if body.key?("rows") || body.key?("cols") || !@rows || n != @n + 1
           apply_edits(body["edits"])
         else
-          raise ProtocolError unless @columns.eql?(body["cols"]) && body["rows"].is_a?(Array)
-          raise ProtocolError if body["rows"].length > @limit
-          body["rows"].map { |row| checked_row(row) }
+          columns = body["cols"]
+          raise ProtocolError unless columns.is_a?(Array) && body["rows"].is_a?(Array)
+          columns = columns.map do |column|
+            raise ProtocolError unless column in [String, Integer]
+            raise ProtocolError unless column.last.between?(1, 0xffffffff)
+            [-column.first, column.last].freeze
+          end.freeze
+          raise SizeError if body["rows"].length > @limit
+          body["rows"].map { |row| checked_row(row, columns.size) }
         end
-        raise ProtocolError if rows.length > @limit || rows.uniq { |row| row[@id] }.length != rows.length
-        raise SizeError if JSON.generate(rows).bytesize > MAX_BYTES
+        raise SizeError if rows.length > @limit || JSON.generate(rows).bytesize > @bytes
         raise ProtocolError unless self.class.digest(rows) == body["digest"]
 
-        projected = rows.map { |row| @names.zip(row).to_h }
-        @rows, @n = rows.freeze, n
-        projected
+        state = State.new(columns, rows.freeze, @rows, body["edits"])
+        @columns, @rows, @n = columns, state.rows, n
+        state
       end
 
       private
 
-      def checked_row(row)
-        raise ProtocolError unless row.is_a?(Array) && row.size == @names.size
+      def checked_row(row, width = @columns.size)
+        raise ProtocolError unless row.is_a?(Array) && row.size == width
         row.each do |cell|
           next if cell.nil?
           raise ProtocolError unless cell.is_a?(String) && cell.encoding == Encoding::UTF_8 && cell.valid_encoding?
-          raise SizeError if cell.bytesize > MAX_BYTES
+          raise SizeError if cell.bytesize > @bytes
         end
-        id = row[@id]
-        raise ProtocolError unless id && /\A(?:0|-?[1-9][0-9]{0,18})\z/.match?(id)
-        bits = @columns[@id].last == 20 ? 64 : 32
-        raise ProtocolError unless id.to_i.bit_length < bits
+
         row.map { |cell| cell && -cell }.freeze
       end
 
