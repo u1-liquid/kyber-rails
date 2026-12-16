@@ -27,8 +27,8 @@ module Kyber
       def stopped? = @handle.stopped?
     end
 
-    DEFAULTS = {publication_bytes: Core::Publication::MAX_RAW,
-                publication_timeout: 5, operation_timeout: 5, first_timeout: 15}.freeze
+    DEFAULTS = { publication_bytes: Core::Publication::MAX_RAW,
+                publication_timeout: 5, operation_timeout: 5, first_timeout: 15 }.freeze
 
     def initialize(connection:, limits: {})
       source = connection.transform_keys(&:to_sym)
@@ -92,9 +92,9 @@ module Kyber
     class Decoder
       INTEGER = PG::TextDecoder::Integer.new
       FLOAT = PG::TextDecoder::Float.new
-      TYPES = {16 => PG::TextDecoder::Boolean.new, 20 => INTEGER, 21 => INTEGER, 23 => INTEGER,
+      TYPES = { 16 => PG::TextDecoder::Boolean.new, 20 => INTEGER, 21 => INTEGER, 23 => INTEGER,
                700 => FLOAT, 701 => FLOAT, 1082 => PG::TextDecoder::Date.new,
-               1114 => PG::TextDecoder::TimestampUtc.new, 1184 => PG::TextDecoder::TimestampWithTimeZone.new}.freeze
+               1114 => PG::TextDecoder::TimestampUtc.new, 1184 => PG::TextDecoder::TimestampWithTimeZone.new }.freeze
 
       def decode(frame)
         case frame["type"]
@@ -103,7 +103,7 @@ module Kyber
           frame.merge("rows" => frame.fetch("rows").map { |row| decode_row(row) })
         when "delta"
           edits = frame.fetch("edits").map do |edit|
-            edit.first == "a" ? ["a", edit[1], decode_row(edit[2])] : edit
+            edit.first == "a" ? [ "a", edit[1], decode_row(edit[2]) ] : edit
           end
           frame.merge("edits" => edits)
         else frame

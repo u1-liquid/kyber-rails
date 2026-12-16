@@ -34,7 +34,7 @@ module Kyber
         raise ProtocolError unless sub.is_a?(Integer) && (sub == -2 || sub.between?(1, MAX_ID))
         raise ProtocolError unless body.is_a?(String)
         data = JSON.parse(body, object_class: UniqueObject, allow_duplicate_key: false, freeze: true)
-        raise ProtocolError unless data.is_a?(Hash) && [true, false].include?(data.fetch("continues", false))
+        raise ProtocolError unless data.is_a?(Hash) && [ true, false ].include?(data.fetch("continues", false))
         if data["continues"]
           @bytes += body.bytesize
           raise ProtocolError if @bytes > @max_bytes
@@ -45,7 +45,7 @@ module Kyber
         else
           raise ProtocolError if data.key?("same")
           @donors[seq] = data if (data.key?("rows") || data.key?("edits")) && !data.key?("warning") && !data.key?("error")
-          @records << [sub, data]
+          @records << [ sub, data ]
         end
         @last_seq = seq
         check_deadline!
@@ -75,7 +75,7 @@ module Kyber
           template = donor.except("continues")
           pairs.each do |pair|
             target, _, n = pair.partition(":")
-            @records << [number(target), template.merge("n" => number(n))]
+            @records << [ number(target), template.merge("n" => number(n)) ]
           end
         end
         @records.last.last["continues"] = true if data["continues"]

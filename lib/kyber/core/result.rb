@@ -8,7 +8,7 @@ module Kyber
           hash = 0xcbf29ce484222325
           row.each do |cell|
             length = cell ? cell.bytesize : 0xffffffff
-            [[length].pack("V"), cell].compact.each do |part|
+            [ [ length ].pack("V"), cell ].compact.each do |part|
               part.each_byte { |byte| hash = ((hash ^ byte) * 0x100000001b3) & 0xffffffffffffffff }
             end
           end
@@ -32,9 +32,9 @@ module Kyber
           columns = body["cols"]
           raise ProtocolError unless columns.is_a?(Array) && body["rows"].is_a?(Array)
           columns = columns.map do |column|
-            raise ProtocolError unless column in [String, Integer]
+            raise ProtocolError unless column in [ String, Integer ]
             raise ProtocolError unless column.last.between?(1, 0xffffffff)
-            [-column.first, column.last].freeze
+            [ -column.first, column.last ].freeze
           end.freeze
 
           body["rows"].map { |row| checked_row(row, columns.size) }
@@ -66,11 +66,11 @@ module Kyber
         rows = @rows.dup
         edits.each do |op|
           case op
-          in ["r", Integer => i] if i.between?(0, rows.size - 1)
+          in [ "r", Integer => i ] if i.between?(0, rows.size - 1)
             rows.delete_at(i)
-          in ["a", Integer => i, row] if i.between?(0, rows.size)
+          in [ "a", Integer => i, row ] if i.between?(0, rows.size)
             rows.insert(i, checked_row(row))
-          in ["m", Integer => from, Integer => to] if from.between?(0, rows.size - 1) && to.between?(0, rows.size - 1)
+          in [ "m", Integer => from, Integer => to ] if from.between?(0, rows.size - 1) && to.between?(0, rows.size - 1)
             rows.insert(to, rows.delete_at(from))
           else
             raise ProtocolError

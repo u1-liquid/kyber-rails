@@ -5,8 +5,8 @@ require_relative "attempt"
 module Kyber
   module Core
     class Reader
-      ERROR = {"type" => "error", "code" => "unavailable"}.freeze
-      RESET = {"type" => "reset"}.freeze
+      ERROR = { "type" => "error", "code" => "unavailable" }.freeze
+      RESET = { "type" => "reset" }.freeze
       SESSION = <<~SQL.freeze
         SELECT current_database() AS db, current_user AS login,
                current_setting('search_path') AS path, current_setting('TimeZone') AS zone,
@@ -216,7 +216,7 @@ module Kyber
           else
             probe
             next unless readable?
-            page = command(NEXT_PAGE, [@channel, @after, work_pending? ? 0 : 1000, @epoch])
+            page = command(NEXT_PAGE, [ @channel, @after, work_pending? ? 0 : 1000, @epoch ])
             probe
             consume(page)
           end
@@ -272,15 +272,15 @@ module Kyber
         session = sessions.first
         raise Unavailable unless session.fetch("db") == @params.fetch(:dbname)
         raise Unavailable unless session.fetch("login") == @params.fetch(:user)
-        @defaults = {"search_path" => session.fetch("path"), "TimeZone" => session.fetch("zone"),
-                     "DateStyle" => session.fetch("style")}
+        @defaults = { "search_path" => session.fetch("path"), "TimeZone" => session.fetch("zone"),
+                     "DateStyle" => session.fetch("style") }
       end
 
       def wait_io(deadline, writing: false, connecting: false, idle: false)
         remaining = deadline - now
         raise Deadline unless remaining.positive?
         socket = @pg.socket_io
-        ready = IO.select([@read, socket], writing ? [socket] : [], nil, [remaining, 0.25].min)
+        ready = IO.select([ @read, socket ], writing ? [ socket ] : [], nil, [ remaining, 0.25 ].min)
         @read.read_nonblock(4096, exception: false) if ready && ready.first.include?(@read)
         unless connecting
           drain if ready && ready.first.include?(socket)
@@ -303,7 +303,7 @@ module Kyber
             begin
               result.check
             rescue PG::ServerError => error
-              failure = [error.result.error_field(PG::PG_DIAG_SQLSTATE), error.message]
+              failure = [ error.result.error_field(PG::PG_DIAG_SQLSTATE), error.message ]
               next
             end
             raise ProtocolError if rows
@@ -364,7 +364,7 @@ module Kyber
         @gate.synchronize do
           @attempts.each do |attempt|
             next if attempt.id || !attempt.active?
-            return [attempt, attempt.generation] if attempt.granted
+            return [ attempt, attempt.generation ] if attempt.granted
             next if attempt.checking
             attempt.checking = true
             begin
@@ -402,7 +402,7 @@ module Kyber
         return false unless values["TimeZone"] == "UTC" && values["DateStyle"] == "ISO, MDY"
         names = values.fetch("search_path").split(",", -1).map(&:strip)
         return false if names.empty? || names.any? { |name| !/\A[a-z_][a-z0-9_]*\z/.match?(name) }
-        command(ACCESS, [role, encoder.encode(names)]).one?
+        command(ACCESS, [ role, encoder.encode(names) ]).one?
       end
 
       def subscribe(attempt, generation)
@@ -416,7 +416,7 @@ module Kyber
         end
         return unless @gate.synchronize { attempt.current?(generation) }
         @registration_pending = true
-        tuples = command(SUBSCRIBE, [@channel, query.sql, query.params, encoder.encode(values.flatten), query.role])
+        tuples = command(SUBSCRIBE, [ @channel, query.sql, query.params, encoder.encode(values.flatten), query.role ])
         if tuples.first.is_a?(String)
           return @gate.synchronize { attempt.terminate(ERROR.merge("code" => tuples.first, "error" => tuples.last)) }
         end
@@ -431,7 +431,7 @@ module Kyber
           fence(lease: lease)
         end
         @epoch = epoch
-        @lease = [@lease.to_i, lease].max
+        @lease = [ @lease.to_i, lease ].max
         @registered[id] = attempt
         @gate.synchronize do
           attempt.id = id
@@ -457,7 +457,7 @@ module Kyber
         @retired << id
         @retired.shift if @retired.length > 256
         @unsubscribe_pending = true
-        command(UNSUBSCRIBE, [id])
+        command(UNSUBSCRIBE, [ id ])
         @unsubscribe_pending = false
       end
 
@@ -574,7 +574,7 @@ module Kyber
             return if attempt.stopped
             pending = attempt.rows
             attempt.rows = nil
-            [pending, attempt.generation, attempt.window.dup]
+            [ pending, attempt.generation, attempt.window.dup ]
           end
           frame = candidate.accept(rows) if rows
           return stop(attempt) unless attempt.live?

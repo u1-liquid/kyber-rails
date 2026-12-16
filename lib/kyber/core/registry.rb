@@ -32,7 +32,7 @@ module Kyber
         @lock.synchronize do
           return if @shutdown
           @readers.delete_if { |_, reader| !reader.thread&.alive? }
-          key = [query.connection_parameters, query.pool, query.limits]
+          key = [ query.connection_parameters, query.pool, query.limits ]
           reader = @readers[key]
           if reader
             handle = reader.reserve(query, policy, context, keys, alive, emit)

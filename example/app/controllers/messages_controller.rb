@@ -3,7 +3,7 @@ class MessagesController < ActionController::Base
 
   def index
     @guest = cookies.signed[:guest] || "Guest #{SecureRandom.hex(4)}"
-    cookies.signed[:guest] = {value: @guest, httponly: true, same_site: :strict}
+    cookies.signed[:guest] = { value: @guest, httponly: true, same_site: :strict }
   end
 
   def create
@@ -15,5 +15,4 @@ class MessagesController < ActionController::Base
     message = Message.new(author: guest, body: body.strip)
     head(message.save ? :created : :unprocessable_content)
   end
-
 end

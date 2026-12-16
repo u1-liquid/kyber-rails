@@ -16,7 +16,7 @@ class LocalChatTest < Minitest::Test
     server = Puma::Server.new(app)
     server.add_tcp_listener("127.0.0.1", 0)
     thread = server.run
-    env = {"CHAT_URL" => "http://127.0.0.1:#{server.connected_ports.first}", "CHAT_SOCKET" => Database.directory}
+    env = { "CHAT_URL" => "http://127.0.0.1:#{server.connected_ports.first}", "CHAT_SOCKET" => Database.directory }
     assert system(env, "node", "--test", File.join(__dir__, "chat.test.js"))
   ensure
     server&.stop(true)
@@ -24,7 +24,7 @@ class LocalChatTest < Minitest::Test
     Kyber::Rails::Registry.shutdown
     refute thread&.alive?
     PG.connect(**Database.params("postgres"), dbname: "chat") do |db|
-      assert_equal [0, 0, 0], Database.counts(db)
+      assert_equal [ 0, 0, 0 ], Database.counts(db)
     end
   end
 end

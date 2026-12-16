@@ -17,7 +17,7 @@ class ChannelTest < Minitest::Test
       @write = -> { true }
     end
 
-    def identifiers = [:current_user]
+    def identifiers = [ :current_user ]
     def logger = Rails.logger
     def alive? = open
     def close = @events << :close
@@ -66,12 +66,12 @@ class ChannelTest < Minitest::Test
     App.boot!
     Database.reset!
     @connection = Connection.new(User.find(1))
-    @connection.options = {policy: RoomAccess, context: {user_id: 1, room_id: 11}}
+    @connection.options = { policy: RoomAccess, context: { user_id: 1, room_id: 11 } }
     @starts = []
     @events = @connection.events
     @start = lambda do |query, **args, &emit|
       @events << :start
-      @starts << [query, args, emit]
+      @starts << [ query, args, emit ]
       events = @events
       Object.new.tap { |handle| handle.define_singleton_method(:stop) { events << :stop } }
     end
@@ -87,7 +87,7 @@ class ChannelTest < Minitest::Test
   end
 
   def subscribe(id = "11", channel: MessagesChannel)
-    @identifier = {channel: channel.name, room_id: id, nonce: SecureRandom.hex(4)}.to_json
+    @identifier = { channel: channel.name, room_id: id, nonce: SecureRandom.hex(4) }.to_json
     Registry.stub(:start, @start) { @connection.subscriptions.add("identifier" => @identifier) }
   end
 
@@ -104,14 +104,14 @@ class ChannelTest < Minitest::Test
     assert query.frozen?
     refute_includes MessagesChannel.action_methods, "stream_from_query"
     subscribe
-    assert_equal [:confirm, :start], @events
+    assert_equal [ :confirm, :start ], @events
     compiled, options, = @starts.fetch(0)
     assert_equal query.sql, compiled.sql
-    assert_equal({user_id: 1, room_id: 11}, options[:context])
+    assert_equal({ user_id: 1, room_id: 11 }, options[:context])
     assert options[:context].frozen?
     assert options[:alive].call
     @connection.subscriptions.remove("identifier" => @identifier)
-    assert_equal [:confirm, :start, :stop], @events
+    assert_equal [ :confirm, :start, :stop ], @events
     refute options[:alive].call
   end
 
@@ -119,15 +119,15 @@ class ChannelTest < Minitest::Test
     frames = Queue.new
     @connection.write = -> { frames << @events.last.fetch(:message); true }
     Database.writer.exec("INSERT INTO messages VALUES (91, 11, 'hello', '2026-12-16 10:00:00', 'hidden')")
-    identifier = {channel: "MessagesChannel", room_id: "11", nonce: SecureRandom.hex(4)}.to_json
+    identifier = { channel: "MessagesChannel", room_id: "11", nonce: SecureRandom.hex(4) }.to_json
     @connection.subscriptions.add("identifier" => identifier)
     assert_equal :confirm, @events.first
-    expected = ["91", "hello", "2026-12-16 10:00:00"]
-    assert_equal({"type" => "snapshot", "stream" => "default", "rev" => 0, "rows" => [expected],
-                  "cols" => [["id", 20], ["body", 25], ["created_at", 1114]]}, frames.pop(timeout: 18))
+    expected = [ "91", "hello", "2026-12-16 10:00:00" ]
+    assert_equal({ "type" => "snapshot", "stream" => "default", "rev" => 0, "rows" => [ expected ],
+                  "cols" => [ [ "id", 20 ], [ "body", 25 ], [ "created_at", 1114 ] ] }, frames.pop(timeout: 18))
     assert_equal "1", Database.admin.exec("SELECT kyber.server()::jsonb->>'subscriptions'").getvalue(0, 0)
     Database.writer.exec("UPDATE rooms SET user_id=2 WHERE id=11")
-    assert_equal({"type" => "error", "code" => "unavailable", "stream" => "default"}, frames.pop(timeout: 10))
+    assert_equal({ "type" => "error", "code" => "unavailable", "stream" => "default" }, frames.pop(timeout: 10))
     owner = Registry.current.instance_variable_get(:@readers).values.first.thread
     assert owner.join(10), "reader did not retire after denial"
     assert_empty frames
@@ -141,28 +141,28 @@ class ChannelTest < Minitest::Test
     @connection.mode = :mixed
     frames = Queue.new
     @connection.write = -> { frames << @events.last.fetch(:message); true }
-    identifier = {channel: ControlledChannel.name, nonce: SecureRandom.hex(4)}.to_json
+    identifier = { channel: ControlledChannel.name, nonce: SecureRandom.hex(4) }.to_json
     @connection.subscriptions.add("identifier" => identifier)
     snapshots = 2.times.map { frames.pop(timeout: 10) }
     assert_equal %w[default public], snapshots.map { |frame| frame.fetch("stream") }.sort
-    snapshots.each { |frame| assert_equal ["snapshot", 0, []], frame.values_at("type", "rev", "rows") }
+    snapshots.each { |frame| assert_equal [ "snapshot", 0, [] ], frame.values_at("type", "rev", "rows") }
     Database.writer.exec("UPDATE rooms SET user_id=2 WHERE id=11")
-    assert_equal({"stream" => "default", "type" => "error", "code" => "unavailable"}, frames.pop(timeout: 10))
+    assert_equal({ "stream" => "default", "type" => "error", "code" => "unavailable" }, frames.pop(timeout: 10))
     Database.writer.exec("INSERT INTO messages VALUES (91, 11, 'hello', '2026-12-16 10:00:00', 'hidden')")
-    assert_equal ["public", "delta", 1, [["a", 0, ["91"]]]], frames.pop(timeout: 10).values_at("stream", "type", "rev", "edits")
+    assert_equal [ "public", "delta", 1, [ [ "a", 0, [ "91" ] ] ] ], frames.pop(timeout: 10).values_at("stream", "type", "rev", "edits")
     @connection.subscriptions.remove("identifier" => identifier)
   ensure
     Registry.shutdown
-    assert_equal [0, 0, 0], Database.counts
+    assert_equal [ 0, 0, 0 ], Database.counts
   end
 
   def test_second_start_failure_unwinds_first_handle
     @connection.mode = :mixed
     start = @start
-    @start = -> (*args, **options, &emit) { start.call(*args, **options, &emit) if @starts.empty? }
+    @start = ->(*args, **options, &emit) { start.call(*args, **options, &emit) if @starts.empty? }
     subscribe(channel: ControlledChannel)
-    assert_equal [:confirm, :start, :stop], @events.first(3)
-    assert_equal %w[default public].map { |stream| {"stream" => stream, "type" => "error", "code" => "unavailable"} },
+    assert_equal [ :confirm, :start, :stop ], @events.first(3)
+    assert_equal %w[default public].map { |stream| { "stream" => stream, "type" => "error", "code" => "unavailable" } },
       @events.drop(3).map { |frame| frame.fetch(:message) }
   end
 
@@ -173,9 +173,9 @@ class ChannelTest < Minitest::Test
     @connection.posted.call
     assert_empty @events
     Registry.stub(:start, @start) { @connection.stream_ready.call }
-    assert_equal [:confirm, :start], @events
+    assert_equal [ :confirm, :start ], @events
     @connection.subscriptions.remove("identifier" => @identifier)
-    assert_equal [:confirm, :start, :stop, :app_stop, :stream_stop], @events
+    assert_equal [ :confirm, :start, :stop, :app_stop, :stream_stop ], @events
   end
 
   def test_early_unsubscribe_and_late_confirmation
@@ -189,19 +189,19 @@ class ChannelTest < Minitest::Test
   end
 
   def test_duplicate_and_late_reject
-    [:twice, :late_reject].each do |mode|
+    [ :twice, :late_reject ].each do |mode|
       @connection.mode = mode
       subscribe(channel: ControlledChannel)
     end
-    assert_equal [:app_stop, :reject] * 2, @events
+    assert_equal [ :app_stop, :reject ] * 2, @events
     assert_empty @starts
   end
 
   def test_invalid_policy_inputs
     defaults = @connection.options
-    invalid = [{policy: nil, context: nil}, {policy: nil}, {context: nil}, defaults.merge(extra: true),
-               defaults.except(:context), defaults.except(:policy), defaults.merge(context: {user: @connection.current_user})]
-    [[:keys, []], [:ready?, nil], [:call, "true"], [:call, false], [:call, :exception]].each do |name, value|
+    invalid = [ { policy: nil, context: nil }, { policy: nil }, { context: nil }, defaults.merge(extra: true),
+               defaults.except(:context), defaults.except(:policy), defaults.merge(context: { user: @connection.current_user }) ]
+    [ [ :keys, [] ], [ :ready?, nil ], [ :call, "true" ], [ :call, false ], [ :call, :exception ] ].each do |name, value|
       policy = RoomAccess.clone
       policy.define_singleton_method(name) { |**| value == :exception ? raise : value }
       invalid << defaults.merge(policy: policy)
@@ -210,24 +210,24 @@ class ChannelTest < Minitest::Test
       @connection.options = options
       subscribe(channel: ControlledChannel)
     end
-    assert_equal [:app_stop, :reject] * invalid.size, @events
+    assert_equal [ :app_stop, :reject ] * invalid.size, @events
     assert_empty @starts
   end
 
   def test_identifier_replacement_and_failed_write
     subscribe
     _, options, emit = @starts.first
-    assert_equal :stale, emit.call({"type" => "snapshot"}) { false }
-    assert_equal [:confirm, :start], @events
+    assert_equal :stale, emit.call({ "type" => "snapshot" }) { false }
+    assert_equal [ :confirm, :start ], @events
     map = @connection.subscriptions.__send__(:subscriptions)
     original = map.fetch(@identifier)
     map[@identifier] = MessagesChannel.new(@connection, @identifier)
     refute options[:alive].call
-    refute emit.call({"type" => "reset"})
-    assert_equal [:confirm, :start], @events
+    refute emit.call({ "type" => "reset" })
+    assert_equal [ :confirm, :start ], @events
     map[@identifier] = original
     @connection.write = -> { false }
-    assert_equal false, emit.call({"type" => "reset"})
+    assert_equal false, emit.call({ "type" => "reset" })
     assert_equal :close, @events.last
   end
 
@@ -236,28 +236,28 @@ class ChannelTest < Minitest::Test
     _, _, emit = @starts.first
     @connection.write = -> { raise IOError }
     @connection.define_singleton_method(:close) { events << :close; raise IOError }
-    assert_equal false, emit.call({"type" => "reset"})
-    assert_equal [:confirm, :start, {identifier: @identifier, message: {"type" => "reset", "stream" => "default"}}, :close], @events
+    assert_equal false, emit.call({ "type" => "reset" })
+    assert_equal [ :confirm, :start, { identifier: @identifier, message: { "type" => "reset", "stream" => "default" } }, :close ], @events
   end
 
   def test_failed_start_reports_unavailable
     @start = ->(*) { nil }
     subscribe
-    assert_equal [:confirm, {identifier: @identifier, message: {"type" => "error", "code" => "unavailable", "stream" => "default"}}], @events
+    assert_equal [ :confirm, { identifier: @identifier, message: { "type" => "error", "code" => "unavailable", "stream" => "default" } } ], @events
   end
 
   def test_access_lost_before_deferred_confirmation
     @connection.mode = :stream
     frames = Queue.new
     @connection.write = -> { frames << @events.last.fetch(:message); true }
-    identifier = {channel: ControlledChannel.name, nonce: SecureRandom.hex(4)}.to_json
+    identifier = { channel: ControlledChannel.name, nonce: SecureRandom.hex(4) }.to_json
     @connection.subscriptions.add("identifier" => identifier)
     @connection.posted.call
     assert_empty @events
     Database.writer.exec("UPDATE rooms SET user_id=2 WHERE id=11")
     @connection.stream_ready.call
     assert_equal :confirm, @events.first
-    assert_equal({"type" => "error", "code" => "unavailable", "stream" => "default"}, frames.pop(timeout: 10))
+    assert_equal({ "type" => "error", "code" => "unavailable", "stream" => "default" }, frames.pop(timeout: 10))
     assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(10)
     assert_empty frames
     assert_equal 0, Registry.size
@@ -269,16 +269,16 @@ class ChannelTest < Minitest::Test
   def test_materialized_eager_load
     cached = User.eager_load(:rooms).order(id: :desc).limit(1)
     reads = []
-    observer = -> (*args) { reads << args.last[:sql] if args.last[:sql].match?(/SELECT DISTINCT/i) }
+    observer = ->(*args) { reads << args.last[:sql] if args.last[:sql].match?(/SELECT DISTINCT/i) }
     ActiveSupport::Notifications.subscribed(observer, "sql.active_record") do
       cached.to_sql
       refute_empty reads
       reads.clear
-      scopes = [cached, User.eager_load(:rooms).limit(1), User.includes(:rooms).references(:rooms).offset(1),
-                Room.eager_load(:user).joins(:messages).limit(1)]
+      scopes = [ cached, User.eager_load(:rooms).limit(1), User.includes(:rooms).references(:rooms).offset(1),
+                Room.eager_load(:user).joins(:messages).limit(1) ]
       scopes.each { |scope| assert_raises(Kyber::Rails::InvalidQuery) { Query.compile(scope) } }
       assert_empty reads
-      [User.joins(:rooms).limit(1).load, Room.eager_load(:user).limit(1), User.eager_load(:rooms)].each do |scope|
+      [ User.joins(:rooms).limit(1).load, Room.eager_load(:user).limit(1), User.eager_load(:rooms) ].each do |scope|
         assert_equal scope.to_sql, Query.compile(scope).sql
       end
       assert_empty reads
@@ -286,12 +286,12 @@ class ChannelTest < Minitest::Test
   end
 
   def test_invalid_role_never_registers
-    [false, true, :kyber_reader, "", "kyber_reader\0", 1].each do |role|
-      @connection.options = {role: role}
+    [ false, true, :kyber_reader, "", "kyber_reader\0", 1 ].each do |role|
+      @connection.options = { role: role }
       subscribe(channel: ControlledChannel)
       assert_empty @starts
       assert_equal :reject, @events.last
-      assert_raises(Kyber::Rails::InvalidQuery) { Kyber.subscribe(relation, role: role) {} }
+      assert_raises(Kyber::Rails::InvalidQuery) { Kyber.subscribe(relation, role: role) { } }
     end
   ensure
     Registry.shutdown
@@ -317,7 +317,7 @@ class ChannelTest < Minitest::Test
     Database.admin.exec("ALTER TABLE rooms DISABLE TRIGGER acl_row")
     refute RoomAccess.ready?
     subscribe
-    assert_equal [:reject], @events
+    assert_equal [ :reject ], @events
     assert_empty @starts
   ensure
     Database.admin.exec("ALTER TABLE rooms ENABLE TRIGGER acl_row")
@@ -326,16 +326,16 @@ class ChannelTest < Minitest::Test
   def test_rejection
     scope = relation
     assert_raises(Kyber::Rails::InvalidQuery) { Query.compile(scope.to_sql) }
-    [scope.offset(0), scope.limit(0), scope.limit(51), scope.limit(nil), scope.lock,
+    [ scope.offset(0), scope.limit(0), scope.limit(51), scope.limit(nil), scope.lock,
      scope.joins(:room), scope.includes(:room), scope.distinct, scope.reselect(:body), scope.reselect(:id, :id),
      scope.reselect("*"), scope.reselect("id AS body"), scope.reselect(:id, :body), scope.reorder(:created_at),
-     scope.reorder("id DESC"), scope.where("id > 1"), scope.where(body: "text"), scope.where(id: [1, 2]),
-     scope.unscope(:where), scope.group(:id), scope.from("messages"), relation.load].each do |candidate|
+     scope.reorder("id DESC"), scope.where("id > 1"), scope.where(body: "text"), scope.where(id: [ 1, 2 ]),
+     scope.unscope(:where), scope.group(:id), scope.from("messages"), relation.load ].each do |candidate|
       assert_equal candidate.to_sql, Query.compile(candidate).sql
     end
-    [nil, "22", [11], "01", "9223372036854775808"].each { |id| subscribe(id) }
+    [ nil, "22", [ 11 ], "01", "9223372036854775808" ].each { |id| subscribe(id) }
     ApplicationRecord.transaction { subscribe }
-    assert_equal [:reject] * 6, @events
+    assert_equal [ :reject ] * 6, @events
     assert_empty @starts
   end
 
@@ -353,7 +353,7 @@ class ChannelTest < Minitest::Test
         assert sql.last[:cached]
         sql.clear
         subscribe
-        assert_equal [:reject], @events
+        assert_equal [ :reject ], @events
         assert sql.any? { |event| !event[:cached] && event[:sql].include?('"user_id"') }
         sql.clear
         refute RoomAccess.call(user_id: 1, room_id: 11)
@@ -371,7 +371,7 @@ class ChannelTest < Minitest::Test
       assert_raises(PG::InsufficientPrivilege) { Database.writer.exec("ALTER TABLE rooms DISABLE TRIGGER acl_row") }
       Database.writer.exec("UPDATE rooms SET id = 12 WHERE id = 11")
       keys = 2.times.map { pg.wait_for_notify(2) { |_, _, key| break key } }
-      assert_equal [11, 12].map { |id| RoomAccess.keys(user_id: 1, room_id: id).last }, keys
+      assert_equal [ 11, 12 ].map { |id| RoomAccess.keys(user_id: 1, room_id: id).last }, keys
       Database.writer.exec("TRUNCATE users, rooms, messages")
       assert_equal "*", pg.wait_for_notify(2) { |_, _, key| break key }
     end

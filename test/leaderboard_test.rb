@@ -30,7 +30,7 @@ class LeaderboardTest < Minitest::Test
 
   def teardown
     Kyber::Rails::Registry.shutdown
-    assert_equal [0, 0, 0], Database.counts
+    assert_equal [ 0, 0, 0 ], Database.counts
   ensure
     Database.admin.exec("DROP TABLE IF EXISTS scores")
   end
@@ -38,14 +38,14 @@ class LeaderboardTest < Minitest::Test
   def test_client_without_version_privilege
     PG.connect(Database.params("kyber_reader")) do |reader|
       assert_raises(PG::InsufficientPrivilege) { reader.exec("SELECT kyber.version()") }
-      assert_equal [["Ada", "90"], ["Lin", "80"]], reader.exec(SQL).values
+      assert_equal [ [ "Ada", "90" ], [ "Lin", "80" ] ], reader.exec(SQL).values
     end
     client = Kyber::Client.new(connection: Database.params("kyber_reader"))
     events = Queue.new
     handle = client.subscribe(SQL) { |event| events << event }
     assert_ranking(events)
     2.times { handle.stop }
-    assert_equal [0, 0, 0], Database.counts
+    assert_equal [ 0, 0, 0 ], Database.counts
   ensure
     handle&.stop
     client&.close
@@ -55,16 +55,16 @@ class LeaderboardTest < Minitest::Test
     client = Kyber::Client.new(connection: Database.params("kyber_reader"))
     events = Queue.new
     64.times do |index|
-      client.subscribe(SQL) { |event| events << [index, event.fetch("rows")] }
+      client.subscribe(SQL) { |event| events << [ index, event.fetch("rows") ] }
     end
     received = 64.times.map { events.pop(timeout: 10) || flunk("missing snapshot") }
     assert_equal (0...64).to_a, received.map(&:first).sort
-    received.each { |_, rows| assert_equal [["Ada", 90], ["Lin", 80]], rows }
+    received.each { |_, rows| assert_equal [ [ "Ada", 90 ], [ "Lin", 80 ] ], rows }
     warn "before 65th: #{Database.counts.inspect}"
-    assert_equal [64, 1, 64], Database.counts
+    assert_equal [ 64, 1, 64 ], Database.counts
     client.subscribe(SQL) { |event| events << event }
-    assert_equal [["Ada", 90], ["Lin", 80]], events.pop(timeout: 10).fetch("rows")
-    assert_equal [65, 1, 65], Database.counts
+    assert_equal [ [ "Ada", 90 ], [ "Lin", 80 ] ], events.pop(timeout: 10).fetch("rows")
+    assert_equal [ 65, 1, 65 ], Database.counts
   ensure
     client&.close
   end
@@ -72,14 +72,14 @@ class LeaderboardTest < Minitest::Test
   def assert_ranking(events)
     rows = []
     PG.connect(Database.params("kyber_reader")) do |oracle|
-      [[["Ada", 90], ["Lin", 80]], [["Jo", 100], ["Ada", 95]]].each_with_index do |expected, rev|
+      [ [ [ "Ada", 90 ], [ "Lin", 80 ] ], [ [ "Jo", 100 ], [ "Ada", 95 ] ] ].each_with_index do |expected, rev|
         Database.writer.exec("INSERT INTO scores VALUES ('Jo',25),('Ada',5)") if rev == 1
         event = events.pop(timeout: 10)
         warn "leaderboard #{event.inspect}"
         assert_equal rev, event.fetch("rev", nil), event.inspect
         case event.fetch("type")
         when "snapshot"
-          assert_equal [["player", 25], ["total", 23]], event.fetch("cols")
+          assert_equal [ [ "player", 25 ], [ "total", 23 ] ], event.fetch("cols")
           rows = event.fetch("rows").dup
         when "delta"
           event.fetch("edits").each do |op, i, value|

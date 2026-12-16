@@ -21,7 +21,7 @@ class ScriptedPG
     @commands, @owners, @after_values = [], [], []
     @reads, @starts, @stops, @events = Queue.new, Queue.new, Queue.new, Queue.new
     @notices = []
-    @session = {"db" => "test", "login" => "reader", "path" => "public", "zone" => "UTC", "style" => "ISO, MDY"}
+    @session = { "db" => "test", "login" => "reader", "path" => "public", "zone" => "UTC", "style" => "ISO, MDY" }
     @lease = 4
     @epoch = 81
     @id = 6
@@ -55,12 +55,12 @@ class ScriptedPG
     raise "overlap" if @active
     @active = @busy = true
     @owners << Thread.current
-    @commands << [sql, binds]
+    @commands << [ sql, binds ]
     case sql
     when /current_database\(\)/
-      reply([session])
+      reply([ session ])
     when /pg_has_role/
-      reply([{"rolname" => "reader"}])
+      reply([ { "rolname" => "reader" } ])
     when /LISTEN/
       reply([])
     when /kyber\.subscribe\(/
@@ -71,7 +71,7 @@ class ScriptedPG
     when /kyber\.unsubscribe\(/
       @stops << binds.first
       raise PG::Error if fail_stop
-      reply([{"unsubscribe" => ""}])
+      reply([ { "unsubscribe" => "" } ])
     when /kyber\.next\(/
       @after_values << binds[1]
       @reads << binds
@@ -83,11 +83,11 @@ class ScriptedPG
   end
 
   def registered(id)
-    reply([{"id" => id.to_s, "epoch" => epoch.to_s, "lease" => lease.to_s}])
+    reply([ { "id" => id.to_s, "epoch" => epoch.to_s, "lease" => lease.to_s } ])
   end
 
   def notify(key)
-    signal({relname: "kyber_rails_acl_v1", extra: key})
+    signal({ relname: "kyber_rails_acl_v1", extra: key })
   end
 
   def reply(rows = [])

@@ -33,10 +33,10 @@ class ConformanceTest < Minitest::Test
       publication.accept(Integer(seq), Integer(sub), raw)&.each do |id, body|
         name = session.fetch("subscriptions").find { |s| s["id"] == id.to_s }.fetch("name")
         final[name] = if body.key?("error")
-          {"error" => body.fetch("code")}
+          { "error" => body.fetch("code") }
         else
           state = results[id].apply(body)
-          {"cols" => state.cols, "rows" => state.rows}
+          { "cols" => state.cols, "rows" => state.rows }
         end
       end
     end

@@ -39,7 +39,7 @@ class SqlTest < Minitest::Test
   def teardown
     @client.close
     Kyber::Rails::Registry.shutdown
-    assert_equal [0, 0, 0], Database.counts
+    assert_equal [ 0, 0, 0 ], Database.counts
   ensure
     Database.admin.exec("DROP TABLE IF EXISTS entries")
   end
@@ -47,11 +47,11 @@ class SqlTest < Minitest::Test
   def test_binds_and_refusal
     events = Queue.new
     text = "{雪},\"'\\NULL"
-    @client.subscribe("SELECT $1::text, $2::text, $3::text FROM entries WHERE score=1 AND active", params: [text, nil, "NULL"]) { |event| events << event }
-    assert_equal [[text, nil, "NULL"]], events.pop(timeout: 10).fetch("rows")
+    @client.subscribe("SELECT $1::text, $2::text, $3::text FROM entries WHERE score=1 AND active", params: [ text, nil, "NULL" ]) { |event| events << event }
+    assert_equal [ [ text, nil, "NULL" ] ], events.pop(timeout: 10).fetch("rows")
     @client.subscribe("SELECT now() FROM entries") { |event| events << event }
     refused = events.pop(timeout: 10)
-    assert_equal ["error", "0A000"], refused.values_at("type", "code")
+    assert_equal [ "error", "0A000" ], refused.values_at("type", "code")
     refute_empty refused.fetch("error")
   end
 
@@ -65,20 +65,20 @@ class SqlTest < Minitest::Test
     socket.subscribe(room_id: 11, channel: "EntriesChannel")
     assert_equal "confirm_subscription", receive.call.fetch("type")
     sources = {}
-    {"default" => Entry.live, "duplicates" => Entry.select(:label).where(active: true)}.each do |name, relation|
+    { "default" => Entry.live, "duplicates" => Entry.select(:label).where(active: true) }.each do |name, relation|
       ruby, rails = Queue.new, Queue.new
       @client.subscribe(relation.to_sql) { |event| ruby << event }
       Kyber.subscribe(relation) { |event| rails << event }
-      sources[name] = [relation.to_sql, {ruby => [], rails => []}]
+      sources[name] = [ relation.to_sql, { ruby => [], rails => [] } ]
     end
     PG.connect(Database.params("kyber_reader")) do |oracle|
-      [65, 64, 0].each_with_index do |count, rev|
+      [ 65, 64, 0 ].each_with_index do |count, rev|
         Database.writer.exec("UPDATE entries SET active=false WHERE score=1") if rev == 1
         Database.writer.exec("UPDATE entries SET active=false") if rev == 2
         (rev.zero? ? 3 : 2).times do
           frame = receive.call.fetch("message")
           if frame["stream"] == "refused"
-            assert_equal({"stream" => "refused", "type" => "error", "code" => "unavailable"}, frame)
+            assert_equal({ "stream" => "refused", "type" => "error", "code" => "unavailable" }, frame)
           else
             socket.apply(frame)
           end
@@ -106,7 +106,7 @@ class SqlTest < Minitest::Test
               end
             end
             if name == "default"
-              assert_equal expected.map { |uuid, score, active, a, b, place| [uuid, score.to_i, active == "t", a, b, place.to_i] }, rows
+              assert_equal expected.map { |uuid, score, active, a, b, place| [ uuid, score.to_i, active == "t", a, b, place.to_i ] }, rows
             else
               assert_equal expected.tally, rows.tally
             end

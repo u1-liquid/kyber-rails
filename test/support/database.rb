@@ -78,7 +78,7 @@ module Database
 
   def params(role)
     raise "cluster unavailable" unless directory
-    {host: directory, port: 5432, dbname: "kyber_rails_test", user: role, connect_timeout: 5}
+    { host: directory, port: 5432, dbname: "kyber_rails_test", user: role, connect_timeout: 5 }
   end
 
   def reset!
@@ -91,7 +91,7 @@ module Database
 
   def expected_rows(room_id)
     PG.connect(params("kyber_reader")) do |db|
-      db.exec_params(<<~SQL, [room_id]).to_a
+      db.exec_params(<<~SQL, [ room_id ]).to_a
         SELECT id, body, created_at FROM messages WHERE room_id=$1
         ORDER BY created_at DESC, id DESC LIMIT 50
       SQL

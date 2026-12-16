@@ -9,7 +9,7 @@ class CableClient
     @url = "ws://127.0.0.1:#{port}/cable"
     @socket = TCPSocket.new("127.0.0.1", port)
     @inbox = []
-    @driver = WebSocket::Driver.client(self, protocols: ["actioncable-v1-json"])
+    @driver = WebSocket::Driver.client(self, protocols: [ "actioncable-v1-json" ])
     @driver.set_header("Origin", "http://127.0.0.1:#{port}")
     @driver.set_header("Cookie", "session=#{session}")
     @driver.on(:open) { @protocol = @driver.protocol }
@@ -74,7 +74,7 @@ class CableClient
     nil
   rescue RuntimeError, KeyError, TypeError, NoMethodError, ArgumentError
     stop
-    delay = [0.25, 1][@retries]
+    delay = [ 0.25, 1 ][@retries]
     if delay
       @pending = true
       @retries += 1
@@ -85,7 +85,7 @@ class CableClient
   def receive(deadline, &heartbeat)
     while @inbox.empty?
       left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      return unless IO.select([@socket], nil, nil, [left, 0].max)
+      return unless IO.select([ @socket ], nil, nil, [ left, 0 ].max)
       @driver.parse(@socket.readpartial(65_536))
       heartbeat.call if heartbeat && @inbox.empty?
     end
@@ -100,16 +100,16 @@ class CableClient
     case frame.fetch("type")
     when "snapshot"
       cols = frame.fetch("cols")
-      raise "columns" unless cols.is_a?(Array) && cols.all? { |col| col in [String, Integer] }
+      raise "columns" unless cols.is_a?(Array) && cols.all? { |col| col in [ String, Integer ] }
       rows = frame.fetch("rows")
     when "delta"
       cols = previous.fetch(:cols)
       rows = previous.fetch(:rows).dup
       frame.fetch("edits").each do |edit|
         case edit
-        in ["r", Integer => i] if i.between?(0, rows.size - 1) then rows.delete_at(i)
-        in ["a", Integer => i, row] if i.between?(0, rows.size) then rows.insert(i, row)
-        in ["m", Integer => i, Integer => j] if [i, j].all? { |k| k.between?(0, rows.size - 1) }
+        in [ "r", Integer => i ] if i.between?(0, rows.size - 1) then rows.delete_at(i)
+        in [ "a", Integer => i, row ] if i.between?(0, rows.size) then rows.insert(i, row)
+        in [ "m", Integer => i, Integer => j ] if [ i, j ].all? { |k| k.between?(0, rows.size - 1) }
           rows.insert(j, rows.delete_at(i))
         else raise "invalid edit"
         end
@@ -124,7 +124,7 @@ class CableClient
       raise "invalid ids" unless rows.map(&:first).all?(String) && rows.uniq(&:first).size == rows.size
     end
     @retries = 0 if frame["type"] == "snapshot"
-    @streams[stream] = {cols: cols, rows: rows, rev: frame.fetch("rev")}
+    @streams[stream] = { cols: cols, rows: rows, rev: frame.fetch("rev") }
     @rows = rows.map { |row| cols.map(&:first).zip(row).to_h } if stream == "default"
   end
 end

@@ -15,13 +15,13 @@ module Kyber
         raise InvalidQuery unless stream.is_a?(String) && !stream.empty? && !@kyber_pending.key?(stream)
         query = Query.compile(relation, settings: settings, role: role)
         options = if authorization.empty?
-          {policy: nil, context: nil, keys: []}
+          { policy: nil, context: nil, keys: [] }
         else
           Timeout.timeout(query.limits[:operation_timeout]) do
             query.executor.call(true) { kyber_access(**authorization) }
           end
         end
-        @kyber_pending[-stream] = [query, options.merge(alive: method(:kyber_live?))]
+        @kyber_pending[-stream] = [ query, options.merge(alive: method(:kyber_live?)) ]
         nil
       rescue StandardError
         @kyber_pending = nil
@@ -34,8 +34,8 @@ module Kyber
         frozen_context = context.to_h do |key, value|
           raise InvalidQuery unless key.is_a?(Symbol)
           case value
-          when String then [key, value.dup.freeze]
-          when Integer, Symbol, true, false then [key, value]
+          when String then [ key, value.dup.freeze ]
+          when Integer, Symbol, true, false then [ key, value ]
           else raise InvalidQuery
           end
         end.freeze
@@ -46,7 +46,7 @@ module Kyber
           key.dup.freeze
         end.uniq.freeze
         raise InvalidQuery unless policy.ready?.equal?(true) && policy.call(**frozen_context).equal?(true)
-        {policy: policy, context: frozen_context, keys: keys}
+        { policy: policy, context: frozen_context, keys: keys }
       end
 
       def transmit_subscription_confirmation
@@ -82,7 +82,7 @@ module Kyber
       def write_kyber(frame)
         return false unless kyber_live?
         return :stale if block_given? && !yield
-        written = connection.transmit({identifier: identifier, message: frame})
+        written = connection.transmit({ identifier: identifier, message: frame })
         return written unless written == false
         close_kyber_transport
       rescue StandardError

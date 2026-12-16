@@ -20,10 +20,10 @@ module CableProbe
       result = super
       if CableProbe.events
         case sql
-        when "LISTEN kyber_rails_acl_v1" then CableProbe.events << [:listen]
-        when Kyber::Core::Reader::NEXT_PAGE then CableProbe.events << [:read]
-        when Kyber::Core::Reader::SUBSCRIBE then CableProbe.events << [:subscribe, params.first]
-        when Kyber::Core::Reader::UNSUBSCRIBE then CableProbe.events << [:unsubscribe, params.first]
+        when "LISTEN kyber_rails_acl_v1" then CableProbe.events << [ :listen ]
+        when Kyber::Core::Reader::NEXT_PAGE then CableProbe.events << [ :read ]
+        when Kyber::Core::Reader::SUBSCRIBE then CableProbe.events << [ :subscribe, params.first ]
+        when Kyber::Core::Reader::UNSUBSCRIBE then CableProbe.events << [ :unsubscribe, params.first ]
         end
       end
       result
@@ -50,15 +50,15 @@ module CableProbe
 
     def consume(page)
       page.each { |row| CableProbe.bodies&.push(JSON.parse(row.fetch("body"))) if row["sub"].to_i.positive? }
-      page.each { |row| CableProbe.events&.push([:packed]) if row["sub"] == "-2" }
+      page.each { |row| CableProbe.events&.push([ :packed ]) if row["sub"] == "-2" }
       super
-      CableProbe.reads&.push([@registered.keys, page.empty?])
+      CableProbe.reads&.push([ @registered.keys, page.empty? ])
     end
 
     def command(sql, ...)
       result = super
-      if CableProbe.samples && [Kyber::Core::Reader::SUBSCRIBE, Kyber::Core::Reader::UNSUBSCRIBE].include?(sql)
-        CableProbe.samples << [*Database.counts(CableProbe.observer), Thread.current.object_id, *@workers.select(&:alive?).map(&:object_id)]
+      if CableProbe.samples && [ Kyber::Core::Reader::SUBSCRIBE, Kyber::Core::Reader::UNSUBSCRIBE ].include?(sql)
+        CableProbe.samples << [ *Database.counts(CableProbe.observer), Thread.current.object_id, *@workers.select(&:alive?).map(&:object_id) ]
       end
       result
     end
@@ -71,7 +71,7 @@ module CableProbe
 
   module Admission
     def start(...)
-      CableProbe.events&.push([:start])
+      CableProbe.events&.push([ :start ])
       super
     end
   end
@@ -80,19 +80,19 @@ module CableProbe
     private def handle_close
       super
     rescue RaisingChannel::Failure => error
-      CableProbe.failure << [self, error]
+      CableProbe.failure << [ self, error ]
       raise
     end
 
     def transmit(frame)
-      CableProbe.events&.push([:write, frame[:message]["type"]]) if frame[:identifier] && frame[:message].is_a?(Hash)
+      CableProbe.events&.push([ :write, frame[:message]["type"] ]) if frame[:identifier] && frame[:message].is_a?(Hash)
       super
     end
   end
 
   module Policy
     def call(...)
-      CableProbe.events&.push([:policy])
+      CableProbe.events&.push([ :policy ])
       result = super
       if (pause = CableProbe.pause) && result
         CableProbe.pause = nil
@@ -112,7 +112,7 @@ class RaisingChannel < ActionCable::Channel::Base
   end
 end
 
-MessagesChannel.before_unsubscribe { CableProbe.events&.push([:callback]) }
+MessagesChannel.before_unsubscribe { CableProbe.events&.push([ :callback ]) }
 PG::Connection.prepend(CableProbe::Dispatch)
 PG::Connection.prepend(CableProbe::LostReply)
 Kyber::Core::Reader.prepend(CableProbe::Reader)
@@ -129,7 +129,7 @@ class E2ETest < Minitest::Test
     App.boot!
     counts(0)
     Database.reset!
-    assert_equal [["r", "f", "f"]], Database.admin.exec(<<~SQL).values
+    assert_equal [ [ "r", "f", "f" ] ], Database.admin.exec(<<~SQL).values
       SELECT relkind, relrowsecurity, relhasrules FROM pg_class WHERE oid='public.messages'::regclass
     SQL
     CableProbe.events = []
@@ -138,9 +138,9 @@ class E2ETest < Minitest::Test
     CableProbe.failure = Queue.new
     @notifications = ActiveSupport::Notifications.subscribe(/\A(sql.active_record|broadcast.action_cable)\z/) do |name, *_, payload|
       if name == "broadcast.action_cable"
-        CableProbe.events << [:broadcast]
+        CableProbe.events << [ :broadcast ]
       elsif payload[:sql].match?(/FROM "(?:rooms|users)"|FROM pg_trigger/)
-        CableProbe.events << [:sql, payload[:cached]]
+        CableProbe.events << [ :sql, payload[:cached] ]
       end
     end
     @writer = Database.writer
@@ -180,7 +180,7 @@ class E2ETest < Minitest::Test
 
   def test_consumer_terminal_error
     client = watch(connect, 11)
-    assert_nil client.consume("identifier" => client.identifier, "message" => {"type" => "error", "code" => "unavailable"})
+    assert_nil client.consume("identifier" => client.identifier, "message" => { "type" => "error", "code" => "unavailable" })
     assert_nil client.rows
     assert_nil client.identifier
     assert_nil client.retry_subscription
@@ -201,11 +201,11 @@ class E2ETest < Minitest::Test
     denied = connect(2)
     denied.subscribe(room_id: 11)
     rejection = denied.receive(now + 10)
-    assert_equal({"identifier" => denied.identifier, "type" => "reject_subscription"}, rejection)
+    assert_equal({ "identifier" => denied.identifier, "type" => "reject_subscription" }, rejection)
     assert_nil denied.consume(rejection)
     assert_nil denied.identifier
     assert_nil denied.retry_subscription
-    assert_equal [1, 1], admissions
+    assert_equal [ 1, 1 ], admissions
     before = authorization
     @writer.exec(<<~SQL)
       BEGIN; INSERT INTO messages VALUES (52,11,'rollback','2026-12-16 10:00:00'); ROLLBACK;
@@ -213,13 +213,13 @@ class E2ETest < Minitest::Test
       UPDATE messages SET secret='hidden' WHERE id=50;
     SQL
     insert = change(client, 1, "INSERT INTO messages(id,room_id,body,created_at) VALUES(51,$1,'C','2026-12-16 10:00:00')")
-    assert_includes insert.fetch("edits"), ["r", 49]
-    assert_equal ["51"], insert.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
+    assert_includes insert.fetch("edits"), [ "r", 49 ]
+    assert_equal [ "51" ], insert.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
     edit = change(client, 2, "UPDATE messages SET body='B!' WHERE room_id=$1 AND id=50")
-    assert_equal ["50"], edit.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
+    assert_equal [ "50" ], edit.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
     deletion = change(client, 3, "DELETE FROM messages WHERE room_id=$1 AND id=51")
-    assert_includes deletion.fetch("edits"), ["r", 0]
-    assert_equal ["1"], deletion.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
+    assert_includes deletion.fetch("edits"), [ "r", 0 ]
+    assert_equal [ "1" ], deletion.fetch("edits").filter_map { |op, _, row| row.first if op == "a" }
     change(client, 4, "UPDATE messages SET created_at='2026-12-16 11:00:00' WHERE room_id=$1 AND id=1")
     assert_equal "1", client.rows.first.fetch("id")
     assert_nil denied.receive(now)
@@ -256,17 +256,17 @@ class E2ETest < Minitest::Test
     other = watch(connect(2), 22)
     counts(2)
     peer_client = peer_watch
-    assert_equal [3, 2, 2], Database.counts
+    assert_equal [ 3, 2, 2 ], Database.counts
     warn "two Cable processes: subscriptions/backends/local slots=#{Database.counts.inspect}"
     paused = connect
     entered, @release = Queue.new, Queue.new
-    CableProbe.pause = [entered, @release]
+    CableProbe.pause = [ entered, @release ]
     paused.subscribe(room_id: 11)
     assert entered.pop(timeout: 5)
     before = authorization
     @writer.exec("UPDATE rooms SET user_id=2 WHERE id=11")
     deadline = now + 10
-    [revoked, peer_client].each { |c| unavailable(c, deadline) }
+    [ revoked, peer_client ].each { |c| unavailable(c, deadline) }
     peer_retired(deadline)
     retire(1, 1)
     warn "idle transfer: unavailable; policy/SQL #{before.inspect} -> #{authorization.inspect}"
@@ -277,7 +277,7 @@ class E2ETest < Minitest::Test
     control(paused, "confirm_subscription")
     unavailable(paused, now + 10)
     retire(1, 1)
-    assert_equal [3, 2], admissions
+    assert_equal [ 3, 2 ], admissions
     warn "two idle denials; paused stale allow denied after confirmation; local starts/dispatches=#{admissions.inspect}"
     count = admissions
     revoked.subscribe(room_id: 11)
@@ -313,7 +313,7 @@ class E2ETest < Minitest::Test
     reads = total(:read)
     assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(deadline - now)
     counts(0)
-    assert_equal [0, 1, reads], [total(:callback), total(:unsubscribe), total(:read)]
+    assert_equal [ 0, 1, reads ], [ total(:callback), total(:unsubscribe), total(:read) ]
     refute connection.__send__(:websocket).alive?
     assert_equal false, connection.transmit(identifier: identifier, message: {})
     warn "sibling raised; no query callback, no renewal, one unsubscribe, dead transport"
@@ -322,7 +322,7 @@ class E2ETest < Minitest::Test
   def test_uncertain_channel_is_not_renewed
     CableProbe.ids = []
     heartbeat = connect
-    [:before_stop, :after_start].each do |loss|
+    [ :before_stop, :after_start ].each do |loss|
       survivor = watch(connect, 11)
       other = connect
       if loss == :before_stop
@@ -334,9 +334,9 @@ class E2ETest < Minitest::Test
         other.subscribe(room_id: 11)
         control(other, "confirm_subscription")
       end
-      targets = loss == :before_stop ? [survivor] : [survivor, other]
+      targets = loss == :before_stop ? [ survivor ] : [ survivor, other ]
       targets.each do |client|
-        assert_equal({"identifier" => client.identifier, "message" => {"type" => "reset", "stream" => "default"}}, client.receive(now + 8))
+        assert_equal({ "identifier" => client.identifier, "message" => { "type" => "reset", "stream" => "default" } }, client.receive(now + 8))
       end
       assert_nil CableProbe.loss
       assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(8)
@@ -344,8 +344,8 @@ class E2ETest < Minitest::Test
     end
     assert_equal 4, CableProbe.ids.size
     assert_equal 2, CableProbe.events.filter_map { |event, channel| channel if event == :subscribe }.uniq.size
-    assert_nil heartbeat.receive(now + 10) { break if Database.counts == [4, 0, 0] }
-    assert_equal [4, 0, 0], Database.counts
+    assert_nil heartbeat.receive(now + 10) { break if Database.counts == [ 4, 0, 0 ] }
+    assert_equal [ 4, 0, 0 ], Database.counts
     assert_nil heartbeat.receive(now + 90) { break if Database.counts.first.zero? }
     counts(0)
     CableProbe.ids.clear
@@ -355,7 +355,7 @@ class E2ETest < Minitest::Test
     ids = CableProbe.ids
     CableProbe.ids = nil
     PG.connect(Database.params("kyber_reader")) do |owner|
-      ids.each { |id| owner.exec_params("SELECT kyber.unsubscribe($1::bigint)", [id]) }
+      ids.each { |id| owner.exec_params("SELECT kyber.unsubscribe($1::bigint)", [ id ]) }
     end
   end
 
@@ -364,10 +364,10 @@ class E2ETest < Minitest::Test
     id = nil
     PG.connect(Database.params("kyber_reader")) do |owner|
       id = owner.exec_params("SELECT id FROM kyber.subscribe($1::bigint, $2::text)",
-        [SecureRandom.random_number((1 << 63) - 1) + 1, "SELECT id FROM messages"]).getvalue(0, 0)
+        [ SecureRandom.random_number((1 << 63) - 1) + 1, "SELECT id FROM messages" ]).getvalue(0, 0)
       # Cable heartbeats provide a bounded observation point without renewing the lease.
-      assert_nil client.receive(now + 10) { break if Database.counts == [1, 0, 0] }
-      assert_equal [1, 0, 0], Database.counts
+      assert_nil client.receive(now + 10) { break if Database.counts == [ 1, 0, 0 ] }
+      assert_equal [ 1, 0, 0 ], Database.counts
     end
     started = now
     assert_nil client.receive(started + 90) { break if Database.counts.first.zero? }
@@ -376,25 +376,25 @@ class E2ETest < Minitest::Test
     warn "unrenewed lease removed after #{(now - started).round(2)}s"
   ensure
     if id
-      PG.connect(Database.params("kyber_reader")) { |owner| owner.exec_params("SELECT kyber.unsubscribe($1::bigint)", [id]) }
+      PG.connect(Database.params("kyber_reader")) { |owner| owner.exec_params("SELECT kyber.unsubscribe($1::bigint)", [ id ]) }
     end
   end
 
   def test_orphan_recovery
-    clients = [watch(connect, 11), watch(connect, 11)]
+    clients = [ watch(connect, 11), watch(connect, 11) ]
     counts(2)
     pid = Database.admin.exec("SELECT pid FROM pg_stat_activity WHERE application_name='kyber-rails-reader'").values.fetch(0).first
     peer = peer_watch
-    assert_equal [3, 2, 2], Database.counts
+    assert_equal [ 3, 2, 2 ], Database.counts
     started = now
-    assert_equal [["t"]], Database.admin.exec_params(<<~SQL, [pid]).values
+    assert_equal [ [ "t" ] ], Database.admin.exec_params(<<~SQL, [ pid ]).values
       SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid=$1 AND datname=current_database()
         AND application_name='kyber-rails-reader' AND usename='kyber_reader'
     SQL
     @writer.exec("UPDATE messages SET body='recovered' WHERE id=50")
     clients.each { |client| data(client, 1, started + 15) }
     assert_equal 2, Registry.size
-    assert_equal 0, CableProbe.events.count { |event| event == [:write, "reset"] }
+    assert_equal 0, CableProbe.events.count { |event| event == [ :write, "reset" ] }
     assert_equal 2, total(:listen)
     data(peer, 1)
     change(peer, 2, "UPDATE messages SET body='peer survivor' WHERE room_id=$1 AND id=50")
@@ -405,15 +405,15 @@ class E2ETest < Minitest::Test
     offset = CableProbe.events.size
     replacement = watch(clients.first, 11)
     refute_equal old, replacement.identifier
-    order = CableProbe.events.drop(offset).map(&:first) & [:listen, :subscribe, :write]
-    assert_equal [:listen, :subscribe, :write], order
-    assert_equal [:policy, :listen, :policy, :subscribe], CableProbe.events.drop(offset).map(&:first).select { |e| [:policy, :listen, :subscribe].include?(e) }
+    order = CableProbe.events.drop(offset).map(&:first) & [ :listen, :subscribe, :write ]
+    assert_equal [ :listen, :subscribe, :write ], order
+    assert_equal [ :policy, :listen, :policy, :subscribe ], CableProbe.events.drop(offset).map(&:first).select { |e| [ :policy, :listen, :subscribe ].include?(e) }
     replacement.unsubscribe
     assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(10)
     assert_equal 5, total(:unsubscribe)
     peer.unsubscribe
     peer_retired(now + 10)
-    assert_equal [0, 0], Database.counts.last(2)
+    assert_equal [ 0, 0 ], Database.counts.last(2)
     warn "fresh LISTEN and allow before replacement snapshot; orphan counts=#{Database.counts.inspect}"
     unless Database.counts.first.zero?
       # Cable heartbeats are independent of Kyber and cannot renew the lost channel.
@@ -468,7 +468,7 @@ class E2ETest < Minitest::Test
       when :extra then row << "not projected"
       when :nontext then row[1] = 12
       end
-      patch = {"stream" => "default", "type" => "delta", "rev" => 1, "edits" => [["a", 0, row]]}
+      patch = { "stream" => "default", "type" => "delta", "rev" => 1, "edits" => [ [ "a", 0, row ] ] }
       assert_equal 0.25, client.consume("identifier" => id, "message" => patch)
       assert_nil client.rows
       assert_nil client.identifier
@@ -486,7 +486,7 @@ class E2ETest < Minitest::Test
   def test_client_recovery
     client = watch(connect, 11)
     stale = client.identifier
-    gap = {"identifier" => stale, "message" => {"stream" => "default", "type" => "delta", "edits" => [], "rev" => 2}}
+    gap = { "identifier" => stale, "message" => { "stream" => "default", "type" => "delta", "edits" => [], "rev" => 2 } }
     assert_equal 0.25, client.consume(gap)
     assert_nil client.rows
     retire(1, 0)
@@ -500,7 +500,7 @@ class E2ETest < Minitest::Test
     assert_equal Database.expected_rows(11), client.rows
     assert_equal 0.25, client.consume(snapshot), "duplicate snapshot starts a new incident"
     retire(1, 0)
-    [1, nil].each do |delay|
+    [ 1, nil ].each do |delay|
       client.retry_subscription
       control(client, "confirm_subscription")
       # Drop the snapshot to simulate a lost first frame.
@@ -512,7 +512,7 @@ class E2ETest < Minitest::Test
     assert_nil client.retry_subscription
     assert_nil client.rows
     watch(client, 11)
-    assert_equal 0.25, client.consume({"identifier" => client.identifier, "message" => {"type" => "reset"}})
+    assert_equal 0.25, client.consume({ "identifier" => client.identifier, "message" => { "type" => "reset" } })
     client.stop
     retire(1, 0)
     assert_nil client.retry_subscription
@@ -530,7 +530,7 @@ class E2ETest < Minitest::Test
       data(c, 0, deadline)
     end
     counts(12)
-    assert_equal [12, 12], admissions
+    assert_equal [ 12, 12 ], admissions
     assert_equal 1, CableProbe.events.select { |kind, _| kind == :subscribe }.map(&:last).uniq.size
     before = authorization
     packed = total(:packed)
@@ -580,7 +580,7 @@ class E2ETest < Minitest::Test
     assert_equal before, authorization
     @writer.exec("UPDATE rooms SET user_id=1 WHERE id=11")
     read_until { |ids, idle| idle && ids.one? && ids != original }
-    assert_equal [1, 2], admissions
+    assert_equal [ 1, 2 ], admissions
     assert_equal before.first + 1, total(:policy)
     assert_nil client.receive(now)
     change(client, 1, "UPDATE messages SET body='rechecked' WHERE room_id=$1 AND id=50")
@@ -596,7 +596,7 @@ class E2ETest < Minitest::Test
     assert_empty empty.rows
     starting = connect
     entered, @release = Queue.new, Queue.new
-    CableProbe.pause = [entered, @release]
+    CableProbe.pause = [ entered, @release ]
     starting.subscribe(room_id: 11)
     assert entered.pop(timeout: 5)
     @writer.exec("INSERT INTO messages VALUES (55,11,'startup','2026-12-16 10:00:00')")
@@ -621,25 +621,25 @@ class E2ETest < Minitest::Test
   end
 
   def unavailable(client, deadline)
-    assert_equal({"identifier" => client.identifier, "message" => {"type" => "error", "code" => "unavailable", "stream" => "default"}}, client.receive(deadline))
+    assert_equal({ "identifier" => client.identifier, "message" => { "type" => "error", "code" => "unavailable", "stream" => "default" } }, client.receive(deadline))
   end
 
   def peer_watch
-    @peer = IO.popen([RbConfig.ruby, "-Ilib:test", File.expand_path("support/app.rb", __dir__), Database.directory], "r+")
-    assert IO.select([@peer], nil, nil, 10)
+    @peer = IO.popen([ RbConfig.ruby, "-Ilib:test", File.expand_path("support/app.rb", __dir__), Database.directory ], "r+")
+    assert IO.select([ @peer ], nil, nil, 10)
     port, session = JSON.parse(@peer.readline)
     watch(connect(1, port, session), 11)
   end
 
   def peer_retired(deadline)
     @peer.puts "retire"
-    assert IO.select([@peer], nil, nil, deadline - now)
+    assert IO.select([ @peer ], nil, nil, deadline - now)
     assert_equal "0", @peer.readline.strip
   end
 
   def stop_peer
     @peer.close_write
-    unless IO.select([@peer], nil, nil, 10) && @peer.eof?
+    unless IO.select([ @peer ], nil, nil, 10) && @peer.eof?
       Process.kill("KILL", @peer.pid)
       flunk "peer teardown timed out"
     end
@@ -650,8 +650,8 @@ class E2ETest < Minitest::Test
   end
 
   def total(event) = CableProbe.events.count { |kind, _| kind == event }
-  def admissions = [total(:start), total(:subscribe)]
-  def authorization = [total(:policy), total(:sql)]
+  def admissions = [ total(:start), total(:subscribe) ]
+  def authorization = [ total(:policy), total(:sql) ]
 
   def retire(number, remaining)
     deadline = now + 10
@@ -682,20 +682,20 @@ class E2ETest < Minitest::Test
   def counts(n)
     actual = Database.counts
     warn "subscriptions/backends/slots=#{actual.inspect}"
-    assert_equal [n, n.zero? ? 0 : 1, n], actual
+    assert_equal [ n, n.zero? ? 0 : 1, n ], actual
   end
 
   def connect(user = 1, port = @port, session = CableConnection::SESSIONS.fetch(user))
     client = CableClient.new(port, session)
     @clients << client
-    assert_equal({"type" => "welcome"}, client.receive(now + 10))
+    assert_equal({ "type" => "welcome" }, client.receive(now + 10))
     assert_equal "actioncable-v1-json", client.protocol
     warn "welcome #{client.protocol}"
     client
   end
 
   def control(client, type, deadline = now + 10)
-    assert_equal({"identifier" => client.identifier, "type" => type}, client.receive(deadline))
+    assert_equal({ "identifier" => client.identifier, "type" => type }, client.receive(deadline))
     warn type
   end
 
@@ -708,7 +708,7 @@ class E2ETest < Minitest::Test
   end
 
   def change(client, revision, sql)
-    @writer.exec_params(sql, [client.room_id])
+    @writer.exec_params(sql, [ client.room_id ])
     data(client, revision)
   end
 

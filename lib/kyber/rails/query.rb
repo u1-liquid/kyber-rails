@@ -62,7 +62,7 @@ module Kyber
         return false unless relation.eager_loading? && relation.group_values.empty? && relation.has_limit_or_offset?
         eager = relation.eager_load_values | relation.includes_values
         joins = relation.send(:select_association_list, relation.joins_values + relation.left_outer_joins_values)
-        [eager, joins].any? do |associations|
+        [ eager, joins ].any? do |associations|
           relation.construct_join_dependency(associations, nil).reflections.any?(&:collection?)
         end
       end

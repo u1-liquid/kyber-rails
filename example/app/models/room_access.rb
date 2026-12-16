@@ -3,7 +3,7 @@ module RoomAccess
   SIGNAL = Rails.root.join("db/setup.sql").read.split("$acl$").fetch(1).freeze
 
   def keys(room_id:)
-    [Digest::SHA256.hexdigest("room:#{room_id}").freeze].freeze
+    [ Digest::SHA256.hexdigest("room:#{room_id}").freeze ].freeze
   end
 
   def ready?
@@ -17,7 +17,7 @@ module RoomAccess
           AND current_setting('session_replication_role') = 'origin' AND NOT pg_is_in_recovery()
         ORDER BY 1
       SQL
-      triggers == [["acl_all", 32, SIGNAL], ["acl_row", 29, SIGNAL]]
+      triggers == [ [ "acl_all", 32, SIGNAL ], [ "acl_row", 29, SIGNAL ] ]
     end
   end
 
