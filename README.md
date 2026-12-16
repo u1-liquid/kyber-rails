@@ -12,9 +12,9 @@ gem "kyber-rails", path: "../kyber-rails", require: "kyber"
 
 For Rails, use `require: "kyber-rails"` instead and include Rails 8.1.1 in the application. The [chat example](example/README.md) pins actioncable, activerecord and railties separately. Run `bundle install`. The local reference environment is Ruby 4.0.9, pg 1.6.3, json 2.21.2 and PostgreSQL 18.7 on Linux. The adapter depends on Rails internals.
 
-Install [Kyber v0.1.1](https://github.com/reylosql/kyber/tree/9d96e6d2ef909a47b82af513620fa5b323dd2905) built for your server, not a moving branch. Enable `wal_level=logical`, provision workers and replication slots, bound and monitor retained WAL and have the administrator run `CREATE EXTENSION kyber` in each database. Both version checks must return 0.1.1. The version string alone does not identify this build. No standby, throttle or negative-wait features are assumed.
+Install Kyber built for your PostgreSQL server. We tested [Kyber v0.1.1](https://github.com/reylosql/kyber/tree/9d96e6d2ef909a47b82af513620fa5b323dd2905). The gem uses the SQL functions and validates their responses rather than checking a version string. Other builds are untested. Enable `wal_level=logical`, provision workers and replication slots, bound and monitor retained WAL and have the administrator run `CREATE EXTENSION kyber` in each database.
 
-Use a direct, writable primary with UTF8, UTC and ISO, MDY. Configure one explicit host, port (default 5432), database and login per connection. No transaction pooler, host list or service indirection. Restrict schema creation and function execution. Grant a non-owner login without superuser or BYPASSRLS only the required SELECT, schema USAGE and EXECUTE on `kyber.version`, `subscribe`, `next` and `unsubscribe`. See `test/support/database.rb` for grants and triggers. The gem installs neither. Protect logs; SQL, identifiers and errors can contain sensitive data.
+Use a direct, writable primary with UTF8, UTC and ISO, MDY. Configure one explicit host, port (default 5432), database and login per connection. No transaction pooler, host list or service indirection. Restrict schema creation and function execution. Grant a non-owner login without superuser or BYPASSRLS only the required SELECT, schema USAGE and EXECUTE on `kyber.subscribe`, `kyber.next` and `kyber.unsubscribe`. See `test/support/database.rb` for grants and triggers. The gem installs neither. Protect logs; SQL, identifiers and errors can contain sensitive data.
 
 ## Ruby
 
@@ -47,7 +47,7 @@ watch = Kyber.subscribe(scope) { |event| p event }
 watch.stop
 ```
 
-The relation's SQL, including all predicates, is compiled in its writing pool, even when loaded. No ID, ORDER BY or LIMIT is injected. Use deterministic ordering when order matters. Kyber decides SQL eligibility. Join, aggregate, CTE and window queries can be live. A volatile clock such as `now()`, writes and temporary or foreign tables can be refused. Server memory and result limits (default 100,000 rows and 8 MB) apply independently of client limits.
+The relation's SQL, including all predicates, is compiled in its writing pool, even when loaded. No ID, ORDER BY or LIMIT is injected. Use deterministic ordering when order matters. Kyber decides SQL eligibility. Join, aggregate, CTE and window queries can be live. A volatile clock such as `now()`, writes and temporary or foreign tables can be refused. Server memory and result limits still apply.
 
 Rails can execute a separate ID lookup when eager loading a collection with LIMIT or OFFSET, even during `to_sql`. Such relations are rejected before compilation, including cached SQL. Use a single-statement join with an explicit projection instead. Ordinary limited joins and loaded single-statement relations are supported.
 
@@ -98,7 +98,11 @@ Upgrade server and consumers together. Replace `remove`, `upsert` and `order` ma
 
 ## Operations and tests
 
-Each compatible target group owns one dedicated PG session, an I/O thread and two workers each for checks and sends. Each watch costs a registration and separate local state. Client `limits:` accepts positive `rows` (100000), `bytes` (1048576), `watches` (process ceiling 64), `publication_bytes` (16777216), `publication_timeout` (5 seconds), `operation_timeout` (5) and `first_timeout` (15 for initial delivery or rebase). Overflow never truncates results. The default Rails JSON envelope budget includes escaping and the identifier. Keep identifiers short: if even an error cannot fit it cannot be sent. Uncooperative callbacks can stall shutdown. Uncertain cleanup emits a redacted warning; an orphan can remain until lease expiry. Stop admission and call `Kyber::Rails::Registry.shutdown` before fork and graceful exit. Start watches only in children.
+The Ruby core shares one dedicated PG session and one I/O thread per compatible target group. Two workers check access and two deliver updates. Each watch has its own registration, result and delivery state. While a send is in progress, newer results replace the pending result. The Rails adapter compiles relations, runs checks in the owning pool and transmits through Action Cable.
+
+Client `limits:` accepts positive `publication_bytes` (16 MiB of unfinished records awaiting continuation), `publication_timeout` (5 seconds to assemble a publication), `operation_timeout` (5 seconds) and `first_timeout` (15 seconds for initial delivery or rebase). Size queries and subscription counts for the memory and transport capacity of your application.
+
+Stop admission and call `Kyber::Rails::Registry.shutdown` before fork and graceful exit. Start watches only in children. Uncooperative callbacks can stall shutdown. Uncertain cleanup emits a redacted warning.
 
 If the outcome of registration or removal is unknown after connection loss, the reader abandons that channel rather than renewing possible orphans. Active siblings receive a terminal reset; retry on a new attempt with fresh authorization. The abandoned registrations can remain visible until lease expiry.
 

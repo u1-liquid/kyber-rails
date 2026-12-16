@@ -59,7 +59,7 @@ module Kyber
           @kyber_handles = []
           pending.each do |stream, (query, options)|
             handle = Registry.start(query, **options) do |frame, &claim|
-              frame = Reader::ERROR if frame["type"] == "error"
+              frame = Core::Reader::ERROR if frame["type"] == "error"
               write_kyber(frame.merge("stream" => stream), &claim)
             end
             raise InvalidQuery unless handle
@@ -68,7 +68,7 @@ module Kyber
         rescue StandardError
           @kyber_handles.each(&:stop)
           @kyber_handles.clear
-          pending.each_key { |stream| write_kyber(Reader::ERROR.merge("stream" => stream)) }
+          pending.each_key { |stream| write_kyber(Core::Reader::ERROR.merge("stream" => stream)) }
         end
       end
 
@@ -81,14 +81,8 @@ module Kyber
 
       def write_kyber(frame)
         return false unless kyber_live?
-        envelope = {identifier: identifier, message: frame}
-        if ActiveSupport::JSON.encode(envelope).bytesize > Result::MAX_BYTES
-          return false if %w[error reset].include?(frame["type"])
-          return :oversized
-        end
-        return false unless kyber_live?
         return :stale if block_given? && !yield
-        written = connection.transmit(envelope)
+        written = connection.transmit({identifier: identifier, message: frame})
         return written unless written == false
         close_kyber_transport
       rescue StandardError

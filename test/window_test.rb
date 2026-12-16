@@ -3,8 +3,8 @@ require "test_helper"
 class WindowTest < Minitest::Test
   include DigestFixture
   def setup
-    @result = Kyber::Rails::Result.new
-    @window = Kyber::Rails::Window.new
+    @result = Kyber::Core::Result.new
+    @window = Kyber::Core::Window.new
   end
 
   def state(n, rows, edits = nil)

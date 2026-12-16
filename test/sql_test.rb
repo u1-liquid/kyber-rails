@@ -44,7 +44,7 @@ class SqlTest < Minitest::Test
     Database.admin.exec("DROP TABLE IF EXISTS entries")
   end
 
-  def test_binds_refusal_and_limits
+  def test_binds_and_refusal
     events = Queue.new
     text = "{雪},\"'\\NULL"
     @client.subscribe("SELECT $1::text, $2::text, $3::text FROM entries WHERE score=1 AND active", params: [text, nil, "NULL"]) { |event| events << event }
@@ -53,11 +53,6 @@ class SqlTest < Minitest::Test
     refused = events.pop(timeout: 10)
     assert_equal ["error", "0A000"], refused.values_at("type", "code")
     refute_empty refused.fetch("error")
-    small = Kyber::Client.new(connection: Database.params("kyber_reader"), limits: {rows: 64})
-    small.subscribe("SELECT label FROM entries") { |event| events << event }
-    assert_equal "error", events.pop(timeout: 10).fetch("type")
-  ensure
-    small&.close
   end
 
   def test_external_commits_with_all_consumers

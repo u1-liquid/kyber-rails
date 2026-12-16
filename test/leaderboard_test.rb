@@ -35,7 +35,11 @@ class LeaderboardTest < Minitest::Test
     Database.admin.exec("DROP TABLE IF EXISTS scores")
   end
 
-  def test_client
+  def test_client_without_version_privilege
+    PG.connect(Database.params("kyber_reader")) do |reader|
+      assert_raises(PG::InsufficientPrivilege) { reader.exec("SELECT kyber.version()") }
+      assert_equal [["Ada", "90"], ["Lin", "80"]], reader.exec(SQL).values
+    end
     client = Kyber::Client.new(connection: Database.params("kyber_reader"))
     events = Queue.new
     handle = client.subscribe(SQL) { |event| events << event }
@@ -47,6 +51,24 @@ class LeaderboardTest < Minitest::Test
     client&.close
   end
 
+  def test_many_shared_subscriptions
+    client = Kyber::Client.new(connection: Database.params("kyber_reader"))
+    events = Queue.new
+    64.times do |index|
+      client.subscribe(SQL) { |event| events << [index, event.fetch("rows")] }
+    end
+    received = 64.times.map { events.pop(timeout: 10) || flunk("missing snapshot") }
+    assert_equal (0...64).to_a, received.map(&:first).sort
+    received.each { |_, rows| assert_equal [["Ada", 90], ["Lin", 80]], rows }
+    warn "before 65th: #{Database.counts.inspect}"
+    assert_equal [64, 1, 64], Database.counts
+    client.subscribe(SQL) { |event| events << event }
+    assert_equal [["Ada", 90], ["Lin", 80]], events.pop(timeout: 10).fetch("rows")
+    assert_equal [65, 1, 65], Database.counts
+  ensure
+    client&.close
+  end
+
   def assert_ranking(events)
     rows = []
     PG.connect(Database.params("kyber_reader")) do |oracle|
@@ -54,7 +76,7 @@ class LeaderboardTest < Minitest::Test
         Database.writer.exec("INSERT INTO scores VALUES ('Jo',25),('Ada',5)") if rev == 1
         event = events.pop(timeout: 10)
         warn "leaderboard #{event.inspect}"
-        assert_equal rev, event.fetch("rev")
+        assert_equal rev, event.fetch("rev", nil), event.inspect
         case event.fetch("type")
         when "snapshot"
           assert_equal [["player", 25], ["total", 23]], event.fetch("cols")

@@ -1,5 +1,7 @@
+require "json"
+
 module Kyber
-  module Rails
+  module Core
     class Publication
       MAX_RAW = 16 << 20
       MAX_ID = (1 << 63) - 1
@@ -13,7 +15,8 @@ module Kyber
       private_constant :UniqueObject
 
       def initialize(clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }, bytes: MAX_RAW, timeout: 5)
-        @max_bytes, @timeout = bytes, timeout
+        @max_bytes = bytes
+        @timeout = timeout
         @clock = clock
         clear
       end
@@ -29,9 +32,13 @@ module Kyber
         check_deadline!
         raise ProtocolError unless seq.is_a?(Integer) && seq.between?(@last_seq + 1, MAX_ID)
         raise ProtocolError unless sub.is_a?(Integer) && (sub == -2 || sub.between?(1, MAX_ID))
-        raise ProtocolError unless body.is_a?(String) && (@bytes += body.bytesize) <= @max_bytes
+        raise ProtocolError unless body.is_a?(String)
         data = JSON.parse(body, object_class: UniqueObject, allow_duplicate_key: false, freeze: true)
         raise ProtocolError unless data.is_a?(Hash) && [true, false].include?(data.fetch("continues", false))
+        if data["continues"]
+          @bytes += body.bytesize
+          raise ProtocolError if @bytes > @max_bytes
+        end
 
         if sub == -2
           expand(data)
@@ -49,14 +56,14 @@ module Kyber
         raise ProtocolError, cause: nil
       end
 
-      private
-
       def clear
         @records = []
         @donors = {}
         @last_seq = @bytes = 0
         @deadline = nil
       end
+
+      private
 
       def expand(data)
         same = data["same"]

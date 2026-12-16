@@ -1,13 +1,8 @@
-require "json"
-
 module Kyber
-  module Rails
+  module Core
     class ProtocolError < StandardError; end
-    class SizeError < ProtocolError; end
 
     class Result
-      MAX_BYTES = 1 << 20
-
       def self.digest(rows)
         hashes = rows.map do |row|
           hash = 0xcbf29ce484222325
@@ -23,10 +18,6 @@ module Kyber
       end
 
       State = Data.define(:cols, :rows, :base, :edits)
-
-      def initialize(limit: 100_000, bytes: MAX_BYTES)
-        @limit, @bytes = limit, bytes
-      end
 
       def apply(body)
         raise ProtocolError unless body.is_a?(Hash)
@@ -45,14 +36,16 @@ module Kyber
             raise ProtocolError unless column.last.between?(1, 0xffffffff)
             [-column.first, column.last].freeze
           end.freeze
-          raise SizeError if body["rows"].length > @limit
+
           body["rows"].map { |row| checked_row(row, columns.size) }
         end
-        raise SizeError if rows.length > @limit || JSON.generate(rows).bytesize > @bytes
+
         raise ProtocolError unless self.class.digest(rows) == body["digest"]
 
         state = State.new(columns, rows.freeze, @rows, body["edits"])
-        @columns, @rows, @n = columns, state.rows, n
+        @columns = columns
+        @rows = state.rows
+        @n = n
         state
       end
 
@@ -63,7 +56,6 @@ module Kyber
         row.each do |cell|
           next if cell.nil?
           raise ProtocolError unless cell.is_a?(String) && cell.encoding == Encoding::UTF_8 && cell.valid_encoding?
-          raise SizeError if cell.bytesize > @bytes
         end
 
         row.map { |cell| cell && -cell }.freeze

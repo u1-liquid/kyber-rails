@@ -61,13 +61,13 @@ module Database
     @admin = PG.connect(params("postgres"))
     admin.exec("CREATE EXTENSION kyber")
     facts = admin.exec(<<~SQL).values.first
-      SELECT current_database(), current_setting('wal_level'), extversion, kyber.version(), current_setting('jit'),
+      SELECT current_database(), current_setting('wal_level'), extversion, current_setting('jit'),
              (kyber.server()::jsonb->>'subscriptions')::int,
              current_setting('max_worker_processes')::int > 0 AND current_setting('max_replication_slots')::int > 0
       FROM pg_extension WHERE extname='kyber'
     SQL
     warn "private PG #{admin.server_version} socket only: #{facts.inspect}"
-    raise "unexpected cluster" unless facts == %w[kyber_rails_test logical 0.1.1 0.1.1 off 0 t]
+    raise "unexpected cluster" unless facts == %w[kyber_rails_test logical 0.1.1 off 0 t]
     bootstrap
     @writer = PG.connect(params("kyber_writer"))
     Minitest.after_run { shutdown if @owner == Process.pid }
@@ -130,7 +130,7 @@ module Database
       ALTER ROLE kyber_reader SET search_path = public;
       ALTER ROLE kyber_reader SET statement_timeout = '4s';
       REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA kyber FROM PUBLIC;
-      GRANT EXECUTE ON FUNCTION kyber.version(), kyber.subscribe(bigint,text,text[],text[],regrole),
+      GRANT EXECUTE ON FUNCTION kyber.subscribe(bigint,text,text[],text[],regrole),
         kyber.next(bigint,bigint,integer,bigint,pg_lsn,bigint), kyber.unsubscribe(bigint) TO kyber_reader;
       CREATE TABLE users(id bigint PRIMARY KEY);
       CREATE TABLE rooms(id bigint PRIMARY KEY, user_id bigint NOT NULL REFERENCES users ON DELETE CASCADE);

@@ -8,7 +8,7 @@ class ConformanceTest < Minitest::Test
 
   def test_digest
     vectors("digest").each do |example|
-      assert_equal example.fetch("digest"), Kyber::Rails::Result.digest(example.fetch("rows")), example.fetch("case")
+      assert_equal example.fetch("digest"), Kyber::Core::Result.digest(example.fetch("rows")), example.fetch("case")
     end
   end
 
@@ -25,9 +25,9 @@ class ConformanceTest < Minitest::Test
 
   def test_session
     session = vectors("session")
-    results = Hash.new { |map, id| map[id] = Kyber::Rails::Result.new }
+    results = Hash.new { |map, id| map[id] = Kyber::Core::Result.new }
     final = {}
-    publication = Kyber::Rails::Publication.new
+    publication = Kyber::Core::Publication.new
     session.fetch("reads").flatten(1).each do |seq, sub, raw|
       next if sub == "-1"
       publication.accept(Integer(seq), Integer(sub), raw)&.each do |id, body|

@@ -2,8 +2,8 @@ require "test_helper"
 require "support/scripted_pg"
 
 class ReaderTest < Minitest::Test
-  Query = Data.define(:sql, :columns, :limit, :connection_parameters) do
-    def limits = Kyber::Client::DEFAULTS.merge(rows: limit)
+  Query = Data.define(:sql, :columns, :connection_parameters) do
+    def limits = Kyber::Client::DEFAULTS
     def pool = nil
     def executor = nil
     def role = nil
@@ -16,7 +16,8 @@ class ReaderTest < Minitest::Test
 
   def setup
     @pg = ScriptedPG.new
-    @query = Query.new("SELECT id FROM messages LIMIT 1", [["id", 20]], 1, {host: "test", port: "5432"})
+    @query = Query.new("SELECT id FROM messages LIMIT 1", [["id", 20]],
+                       {host: "test", port: "5432", dbname: "test", user: "reader"})
     @frames, @checks, @boots = Queue.new, Queue.new, Queue.new
     @time = 0.0
     @registry = Kyber::Rails::Registry.new(connector: ->(params) { @boots << params; @pg }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) + @time })
@@ -52,7 +53,7 @@ class ReaderTest < Minitest::Test
   end
 
   def whole(id = "1", n = 1)
-    {"n" => n, "cols" => @query.columns, "rows" => [[id]], "digest" => Kyber::Rails::Result.digest([[id]])}
+    {"n" => n, "cols" => @query.columns, "rows" => [[id]], "digest" => Kyber::Core::Result.digest([[id]])}
   end
 
   def page(*rows)
@@ -70,7 +71,7 @@ class ReaderTest < Minitest::Test
     page(row(10, 7, whole))
     page(row(13, 7, warning: "ignored"))
     page(row(19, 7, n: 2, edits: [], digest: whole["digest"]))
-    page(row(26, 7, n: 3, edits: [["r", 0]], digest: Kyber::Rails::Result.digest([])))
+    page(row(26, 7, n: 3, edits: [["r", 0]], digest: Kyber::Core::Result.digest([])))
     assert_equal ["delta", 1, [["r", 0]]], take(@frames).values_at("type", "rev", "edits")
     take(@pg.reads)
     2.times { handle.stop }
@@ -198,7 +199,7 @@ class ReaderTest < Minitest::Test
     assert_equal 7, take(@pg.stops)
     assert_equal [["1"]], take(@frames).fetch("rows")
     assert_equal 19, take(@pg.reads)[1]
-    @pg.reply([row(19, -2, same: "10 8:4"), row(22, 8, n: 5, edits: [["r", 0]], digest: Kyber::Rails::Result.digest([]))])
+    @pg.reply([row(19, -2, same: "10 8:4"), row(22, 8, n: 5, edits: [["r", 0]], digest: Kyber::Core::Result.digest([]))])
     assert_equal 1, take(@frames).fetch("rev")
     sibling.stop
   end
@@ -432,7 +433,7 @@ class ReaderTest < Minitest::Test
     assert_empty attempted
   end
 
-  {oid: :repair, gap: :repair, oversize: ERROR, query: ERROR.merge("error" => "sensitive statement")}.each do |fault, expected|
+  {oid: :repair, gap: :repair, query: ERROR.merge("error" => "sensitive statement")}.each do |fault, expected|
     define_method("test_isolated_#{fault}") do
       first = Queue.new
       pair { |frame| first << frame }
@@ -442,7 +443,6 @@ class ReaderTest < Minitest::Test
       bad = case fault
       when :oid then whole.merge("cols" => [["id", -1]])
       when :gap then {"n" => 3, "edits" => [], "digest" => whole["digest"]}
-      when :oversize then whole.merge("rows" => [["1" * (1 << 20)]])
       when :query then {"error" => "sensitive statement"}
       end
       take(@pg.progress)
@@ -600,14 +600,16 @@ class ReaderTest < Minitest::Test
     assert_equal 1, @pg.starts.size
   end
 
-  def test_setup_failure
-    @pg.version = "0.1.0"
-    watch
-    assert_equal ERROR, take(@frames)
-    @registry.shutdown
-    assert @pg.closed?
-    assert_empty @pg.starts
-    assert_empty @checks
+  %w[db login].each do |field|
+    define_method("test_wrong_session_#{field}") do
+      @pg.session[field] = "other"
+      watch
+      assert_equal ERROR, take(@frames)
+      @registry.shutdown
+      assert @pg.closed?
+      assert_empty @pg.starts
+      assert_empty @checks
+    end
   end
 
   def test_failed_owner_launch_releases_descriptors
@@ -663,26 +665,11 @@ class ReaderTest < Minitest::Test
     assert_empty @frames
   end
 
-  def test_projected_frame_overflow
-    @query = @query.with(columns: [["id", 20], ["body", 25]], limit: 50)
-    rows = 50.times.map { |i| [i.to_s, ""] }
-    max = Kyber::Rails::Result::MAX_BYTES
-    rows.first[1] = "x" * (max - JSON.generate(rows).bytesize - 50)
-    body = {n: 1, cols: @query.columns, rows: rows, digest: Kyber::Rails::Result.digest(rows)}
-    assert_operator JSON.generate(rows).bytesize, :<, max
-    assert_operator JSON.generate(body).bytesize, :>, max
-    watch
-    page(row(1, 7, body))
-    assert_equal ERROR, take(@frames)
-  end
-
-  def test_capacity_and_single_boot
+  def test_concurrent_reservations_share_one_boot_and_restart_after_shutdown
     @release = Queue.new
     check = -> { @release.pop }
     handles = 12.times.map { Thread.new { watch(check: check) } }.map(&:value)
-    52.times { handles << watch(check: check) }
-    assert_equal 64, @registry.size
-    assert_nil @registry.start(@query, policy: nil, context: {}, keys: [KEY], alive: -> { true }) { flunk }
+    assert_equal handles.size, @registry.size
     take(@boots)
     assert_empty @boots
     handles.each(&:stop)
@@ -693,20 +680,20 @@ class ReaderTest < Minitest::Test
     assert @pg.closed?
     @pg = ScriptedPG.new
     @release = Queue.new
-    second = 64.times.map { watch(check: check) }
-    assert_equal 64, @registry.size
-    second.each(&:stop)
+    second = watch(check: check)
+    assert_equal 1, @registry.size
+    second.stop
   end
 end
 
 class PublicationTest < Minitest::Test
-  Publication = Kyber::Rails::Publication
-  ProtocolError = Kyber::Rails::ProtocolError
+  Publication = Kyber::Core::Publication
+  ProtocolError = Kyber::Core::ProtocolError
   COLUMNS = [["id", 20], ["body", 25]]
 
   def whole(id)
     rows = [[id, "body #{id}"]]
-    {"cols" => COLUMNS, "rows" => rows, "digest" => Kyber::Rails::Result.digest(rows), "n" => 1}
+    {"cols" => COLUMNS, "rows" => rows, "digest" => Kyber::Core::Result.digest(rows), "n" => 1}
   end
 
   def test_packed_aliases_across_pages
@@ -720,7 +707,7 @@ class PublicationTest < Minitest::Test
     assert_equal [1, 1, 1, 4, 2], records.map { |_, body| body.fetch("n") }
     assert_equal [first, first.merge("n" => 4), second.merge("n" => 2)], records.drop(2).map(&:last)
     records.reject { |id, _| id == 7 }.each do |id, body|
-      result = Kyber::Rails::Result.new(limit: 2)
+      result = Kyber::Core::Result.new
       expected = [6, 11].include?(id) ? "2" : "1"
       assert_equal [[expected, "body #{expected}"]], result.apply(body).rows
       assert_empty result.apply({"edits" => [["r", 0]], "n" => body.fetch("n") + 1,
@@ -770,5 +757,12 @@ class PublicationTest < Minitest::Test
     raw = {"warning" => "x" * (1 << 19), "continues" => true}.to_json
     31.times { |i| assert_nil publication.accept(i + 1, 7, raw) }
     assert_raises(ProtocolError) { publication.accept(32, 7, raw) }
+  end
+
+  def test_complete_record_does_not_use_partial_storage_budget
+    publication = Publication.new(bytes: 32)
+    body = whole("1")
+    assert_equal [[7, body]], publication.accept(1, 7, body.to_json)
+    assert_raises(ProtocolError) { publication.accept(2, 7, body.merge("continues" => true).to_json) }
   end
 end

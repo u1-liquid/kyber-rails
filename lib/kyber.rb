@@ -1,11 +1,15 @@
 require_relative "kyber/settings"
-require_relative "kyber/rails/window"
-require_relative "kyber/rails/result"
-require_relative "kyber/rails/publication"
-require_relative "kyber/rails/reader"
-require_relative "kyber/rails/registry"
+require_relative "kyber/core/window"
+require_relative "kyber/core/result"
+require_relative "kyber/core/publication"
+require_relative "kyber/core/reader"
+require_relative "kyber/core/registry"
 
 module Kyber
+  module Rails
+    Registry = Core::Registry # Public shutdown entry point for the shared registry.
+  end
+
   Subscription = Data.define(:connection_parameters, :sql, :params, :settings, :role, :limits, :pool, :executor)
 
   class Client
@@ -23,7 +27,7 @@ module Kyber
       def stopped? = @handle.stopped?
     end
 
-    DEFAULTS = {rows: 100_000, bytes: 1 << 20, watches: 64, publication_bytes: 16 << 20,
+    DEFAULTS = {publication_bytes: Core::Publication::MAX_RAW,
                 publication_timeout: 5, operation_timeout: 5, first_timeout: 15}.freeze
 
     def initialize(connection:, limits: {})
@@ -75,7 +79,7 @@ module Kyber
 
     def self.watch(query, &block)
       decoder = Decoder.new
-      handle = Rails::Registry.start(query, policy: nil, context: nil, keys: [], alive: -> { true }) do |frame, &claim|
+      handle = Core::Registry.start(query, policy: nil, context: nil, keys: [], alive: -> { true }) do |frame, &claim|
         event = decoder.decode(frame)
         next :stale unless claim.call
         block.call(event)

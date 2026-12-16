@@ -214,33 +214,6 @@ class ChannelTest < Minitest::Test
     assert_empty @starts
   end
 
-  def test_encoded_envelope_exact_limit_and_one_byte_over
-    subscribe
-    emit = @starts.first.last
-    frame = {"type" => "snapshot", "rev" => 0, "rows" => [{"id" => "1", "body" => "<&>"}]}
-    envelope = {identifier: @identifier, message: frame.merge("stream" => "default")}
-    max = 1 << 20
-    frame["rows"].first["body"] += "a" * (max - ActiveSupport::JSON.encode(envelope).bytesize)
-    assert emit.call(frame)
-    assert_equal max, ActiveSupport::JSON.encode(@events.pop).bytesize
-    frame["rows"].first["body"] += "x"
-    assert_operator ActiveSupport::JSON.encode(frame).bytesize, :<, max
-    assert_equal :oversized, emit.call(frame)
-    frame["rows"].first["body"] = "<" * 200_000
-    assert_operator JSON.generate(envelope).bytesize, :<, max
-    assert_operator ActiveSupport::JSON.encode(frame).bytesize, :>, max
-    assert_equal :oversized, emit.call(frame)
-    assert_equal [:confirm, :start], @events
-  end
-
-  def test_unrepresentable_error_does_not_write_or_close_shared_transport
-    @identifier = JSON.generate(channel: "MessagesChannel", room_id: "11", nonce: "<" * 175_000)
-    Registry.stub(:start, @start) { @connection.subscriptions.add("identifier" => @identifier) }
-    emit = @starts.first.last
-    refute emit.call(Kyber::Rails::Reader::ERROR)
-    assert_equal [:confirm, :start], @events
-  end
-
   def test_identifier_replacement_and_failed_write
     subscribe
     _, options, emit = @starts.first
@@ -267,7 +240,7 @@ class ChannelTest < Minitest::Test
     assert_equal [:confirm, :start, {identifier: @identifier, message: {"type" => "reset", "stream" => "default"}}, :close], @events
   end
 
-  def test_saturation
+  def test_failed_start_reports_unavailable
     @start = ->(*) { nil }
     subscribe
     assert_equal [:confirm, {identifier: @identifier, message: {"type" => "error", "code" => "unavailable", "stream" => "default"}}], @events

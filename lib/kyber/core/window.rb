@@ -1,5 +1,5 @@
 module Kyber
-  module Rails
+  module Core
     class Window
       def initialize
         @revision = -1

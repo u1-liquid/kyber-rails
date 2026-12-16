@@ -8,7 +8,7 @@ class ScriptedPG
   end
 
   attr_reader :socket_io, :commands, :reads, :starts, :stops, :after_values, :owners, :progress
-  attr_accessor :pause_start, :version, :lease, :fail_stop, :draining
+  attr_accessor :pause_start, :session, :lease, :fail_stop, :draining
   attr_reader :finished
   attr_accessor :epoch
 
@@ -21,7 +21,7 @@ class ScriptedPG
     @commands, @owners, @after_values = [], [], []
     @reads, @starts, @stops, @events = Queue.new, Queue.new, Queue.new, Queue.new
     @notices = []
-    @version = "0.1.1"
+    @session = {"db" => "test", "login" => "reader", "path" => "public", "zone" => "UTC", "style" => "ISO, MDY"}
     @lease = 4
     @epoch = 81
     @id = 6
@@ -57,8 +57,8 @@ class ScriptedPG
     @owners << Thread.current
     @commands << [sql, binds]
     case sql
-    when /pg_extension/
-      reply([{"extversion" => @version, "version" => @version, "path" => "public", "zone" => "UTC", "style" => "ISO, MDY"}])
+    when /current_database\(\)/
+      reply([session])
     when /pg_has_role/
       reply([{"rolname" => "reader"}])
     when /LISTEN/

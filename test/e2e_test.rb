@@ -11,8 +11,8 @@ module CableProbe
   module Dispatch
     def send_query_params(sql, params, ...)
       if CableProbe.ids
-        @registration = sql == Kyber::Rails::Reader::SUBSCRIBE
-        if sql == Kyber::Rails::Reader::UNSUBSCRIBE && CableProbe.loss == :before_stop
+        @registration = sql == Kyber::Core::Reader::SUBSCRIBE
+        if sql == Kyber::Core::Reader::UNSUBSCRIBE && CableProbe.loss == :before_stop
           CableProbe.loss = nil
           raise PG::UnableToSend
         end
@@ -21,9 +21,9 @@ module CableProbe
       if CableProbe.events
         case sql
         when "LISTEN kyber_rails_acl_v1" then CableProbe.events << [:listen]
-        when Kyber::Rails::Reader::NEXT_PAGE then CableProbe.events << [:read]
-        when Kyber::Rails::Reader::SUBSCRIBE then CableProbe.events << [:subscribe, params.first]
-        when Kyber::Rails::Reader::UNSUBSCRIBE then CableProbe.events << [:unsubscribe, params.first]
+        when Kyber::Core::Reader::NEXT_PAGE then CableProbe.events << [:read]
+        when Kyber::Core::Reader::SUBSCRIBE then CableProbe.events << [:subscribe, params.first]
+        when Kyber::Core::Reader::UNSUBSCRIBE then CableProbe.events << [:unsubscribe, params.first]
         end
       end
       result
@@ -57,7 +57,7 @@ module CableProbe
 
     def command(sql, ...)
       result = super
-      if CableProbe.samples && [Kyber::Rails::Reader::SUBSCRIBE, Kyber::Rails::Reader::UNSUBSCRIBE].include?(sql)
+      if CableProbe.samples && [Kyber::Core::Reader::SUBSCRIBE, Kyber::Core::Reader::UNSUBSCRIBE].include?(sql)
         CableProbe.samples << [*Database.counts(CableProbe.observer), Thread.current.object_id, *@workers.select(&:alive?).map(&:object_id)]
       end
       result
@@ -115,7 +115,7 @@ end
 MessagesChannel.before_unsubscribe { CableProbe.events&.push([:callback]) }
 PG::Connection.prepend(CableProbe::Dispatch)
 PG::Connection.prepend(CableProbe::LostReply)
-Kyber::Rails::Reader.prepend(CableProbe::Reader)
+Kyber::Core::Reader.prepend(CableProbe::Reader)
 Kyber::Rails::Registry.prepend(CableProbe::Admission)
 RoomAccess.singleton_class.prepend(CableProbe::Policy)
 CableConnection.prepend(CableProbe::Transport)
@@ -424,7 +424,21 @@ class E2ETest < Minitest::Test
     warn "orphan cleanup after #{(now - started).round(2)}s"
   end
 
-  def test_escaped_frame_overflow_is_local_to_identifier
+  def test_large_cable_snapshot
+    @writer.exec("UPDATE messages SET body=repeat('x', 22000) WHERE room_id=11")
+    bytes = Database.expected_rows(11).sum { |row| row.fetch("body").bytesize }
+    warn "projected body bytes=#{bytes}"
+    assert_operator bytes, :>, 1 << 20
+    CableProbe.bodies = []
+    client = watch(connect, 11)
+    assert_operator client.message_bytes, :>, 1 << 20
+    change(client, 1, "UPDATE messages SET body='after' WHERE room_id=$1 AND id=50")
+  ensure
+    snapshot = CableProbe.bodies&.find { |body| body.key?("rows") }
+    warn "Kyber snapshot rows=#{snapshot&.fetch('rows')&.size} body bytes=#{snapshot&.fetch('rows')&.sum { |row| row[1].bytesize }}"
+  end
+
+  def test_escaped_delta_reaches_both_identifiers
     survivor = watch(connect, 11)
     target = connect
     target.subscribe(room_id: 11, nonce: "x" * 8_000)
@@ -435,11 +449,9 @@ class E2ETest < Minitest::Test
     assert_operator JSON.generate(delta).bytesize, :<, max
     assert_equal ActiveSupport::JSON.encode(identifier: survivor.identifier, message: delta).bytesize, survivor.message_bytes
     assert_operator survivor.message_bytes, :<=, max
-    assert_operator ActiveSupport::JSON.encode(identifier: target.identifier, message: delta).bytesize, :>, max
-    error = target.receive(now + 10)
-    assert_operator target.message_bytes, :<=, max
-    warn "Cable bytes: survivor=#{survivor.message_bytes} target_error=#{target.message_bytes}"
-    assert_equal({"identifier" => target.identifier, "message" => Kyber::Rails::Reader::ERROR.merge("stream" => "default")}, error)
+    assert_equal delta, data(target, 1)
+    assert_operator target.message_bytes, :>, max
+    target.stop
     retire(1, 1)
     change(survivor, 2, "UPDATE messages SET body='after' WHERE room_id=$1 AND id=50")
     assert_nil target.receive(now)

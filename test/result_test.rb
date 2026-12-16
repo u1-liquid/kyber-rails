@@ -2,13 +2,13 @@ require "test_helper"
 
 class ResultTest < Minitest::Test
   include DigestFixture
-  Result = Kyber::Rails::Result
-  ProtocolError = Kyber::Rails::ProtocolError
+  Result = Kyber::Core::Result
+  ProtocolError = Kyber::Core::ProtocolError
   COLUMNS = [["id", 20], ["body", 25]]
   BASE = [%w[2 B], %w[1 A]]
 
   def setup
-    @result = Result.new(limit: 2)
+    @result = Result.new
   end
 
   def test_digest_vectors
@@ -29,7 +29,7 @@ class ResultTest < Minitest::Test
   end
 
   def test_whole_rebases
-    window = Kyber::Rails::Window.new
+    window = Kyber::Core::Window.new
     window.accept(@result.apply(whole(1, BASE)))
     rows = [%w[3 C]]
     rebased = @result.apply(whole(7, rows))
@@ -46,15 +46,12 @@ class ResultTest < Minitest::Test
            whole(7, BASE).merge("cols" => [["id", 0], ["secret", 25]]),
            whole(7, BASE).merge("cols" => COLUMNS + [["secret", 25]]),
            whole(7, BASE).merge("rows" => [["1", 3]]), whole(7, BASE).merge("edits" => []),
-           whole(7, [["1"]]), whole(7, [%w[1 A hidden]]), whole(7, BASE * 2),
-           whole(7, BASE).merge("rows" => [["1", "a" * 1_048_576]]),
-           edit(2, BASE, [["r", 0]]),
-           edit(2, BASE + [%w[3 C]], [["a", 2, %w[3 C]]])]
+           whole(7, [["1"]]), whole(7, [%w[1 A hidden]]), edit(2, BASE, [["r", 0]])]
     [nil, 0, -1, 1.0, "7"].each { |n| bad.push(whole(n, BASE), edit(n, BASE)) }
     [["r", -1], ["r", 2], ["r", 0, 1], ["a", 3, %w[3 C]], ["m", 0, 2], ["m", 1.0, 0],
      ["x", 1], ["a", 0], nil].each { |op| bad << edit(2, BASE, [op]) }
     bad.each_with_index do |body, index|
-      result = Result.new(limit: 2)
+      result = Result.new
       result.apply(whole(1, BASE))
       assert_raises(ProtocolError, "case #{index}") { result.apply(body) }
       assert_equal BASE, result.apply(edit(2, BASE)).rows

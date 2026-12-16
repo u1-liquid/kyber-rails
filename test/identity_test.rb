@@ -93,7 +93,7 @@ class IdentityTest < Minitest::Test
         INSERT INTO east.items VALUES ('other');
         GRANT USAGE ON SCHEMA east TO kyber_reader;
         GRANT SELECT ON east.items TO kyber_reader;
-        GRANT EXECUTE ON FUNCTION kyber.version(), kyber.subscribe(bigint,text,text[],text[],regrole),
+        GRANT EXECUTE ON FUNCTION kyber.subscribe(bigint,text,text[],text[],regrole),
           kyber.next(bigint,bigint,integer,bigint,pg_lsn,bigint), kyber.unsubscribe(bigint) TO kyber_reader;
       SQL
       clients = [@params, @params.merge(dbname: "other_kyber")].map { |params| Kyber::Client.new(connection: params) }

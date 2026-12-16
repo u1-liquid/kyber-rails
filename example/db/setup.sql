@@ -1,8 +1,7 @@
 BEGIN;
-CREATE EXTENSION IF NOT EXISTS kyber VERSION '0.1.1';
+CREATE EXTENSION IF NOT EXISTS kyber;
 DO $$
 BEGIN
-  IF kyber.version() <> '0.1.1' THEN RAISE EXCEPTION 'Expected Kyber 0.1.1'; END IF;
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'chat_app') THEN
     CREATE ROLE chat_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'demo-only';
   END IF;
@@ -11,7 +10,7 @@ ALTER ROLE chat_app SET search_path = public;
 ALTER ROLE chat_app SET statement_timeout = '4s';
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA kyber FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION kyber.version(), kyber.subscribe(bigint,text,text[],text[],regrole),
+GRANT EXECUTE ON FUNCTION kyber.subscribe(bigint,text,text[],text[],regrole),
   kyber.next(bigint,bigint,integer,bigint,pg_lsn,bigint), kyber.unsubscribe(bigint) TO chat_app;
 
 CREATE TABLE IF NOT EXISTS rooms (id bigint PRIMARY KEY, guests_allowed boolean NOT NULL);
