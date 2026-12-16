@@ -1,0 +1,10 @@
+source "https://rubygems.org"
+gemspec
+
+gem "rails", "8.1.1"
+# Rails 8.1.1 passes a positional options hash to JSON.parse.
+gem "json", "< 3"
+gem "minitest", "~> 5.0"
+gem "rake"
+gem "puma"
+gem "websocket-driver"

@@ -1,0 +1,7 @@
+require_relative "kyber/rails/window"
+require_relative "kyber/rails/result"
+require_relative "kyber/rails/publication"
+require_relative "kyber/rails/reader"
+require_relative "kyber/rails/registry"
+require_relative "kyber/rails/query"
+require_relative "kyber/rails/channel"

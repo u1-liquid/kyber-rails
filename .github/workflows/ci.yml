@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout kyber extension
+        uses: actions/checkout@v7
+        with:
+          repository: reylosql/kyber
+          ref: 9d96e6d2ef909a47b82af513620fa5b323dd2905
+          path: .kyber
+          persist-credentials: false
+
+      - name: Install PostgreSQL 18
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          sudo chmod 0644 /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          sudo rm -f /etc/apt/sources.list.d/pgdg.list /etc/apt/sources.list.d/pgdg.sources
+          codename="$(awk -F= '$1 == "VERSION_CODENAME" { gsub(/"/, "", $2); print $2 }' /etc/os-release)"
+          test -n "$codename"
+          printf 'Types: deb\nURIs: https://apt.postgresql.org/pub/repos/apt\nSuites: %s-pgdg\nComponents: main\nSigned-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc\n' "$codename" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.sources >/dev/null
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            postgresql-18 postgresql-server-dev-18
+          echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+          echo "PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config" >> "$GITHUB_ENV"
+
+      - name: Build and install kyber extension
+        run: |
+          make -C .kyber/extension PG_CONFIG="$PG_CONFIG" with_llvm=no
+          sudo make -C .kyber/extension PG_CONFIG="$PG_CONFIG" with_llvm=no install
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+
+      - name: Install gems
+        run: bundle install
+
+      - name: Run tests
+        run: |
+          tmpdir="$(mktemp -d /tmp/k.XXXXXX)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          export TMPDIR="$tmpdir"
+          log="$tmpdir/test.log"
+          set +e
+          RAILS_ENV=test bundle exec rake test 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          summary="$(grep -E '^[0-9]+ runs, [0-9]+ assertions, [0-9]+ failures, [0-9]+ errors, [0-9]+ skips$' "$log" | tail -n 1 || true)"
+          if ! printf '%s\n' "$summary" | grep -Eq '^[1-9][0-9]* runs, [1-9][0-9]* assertions, 0 failures, 0 errors, 0 skips$'; then
+            echo "Unexpected test summary: ${summary:-<missing>}" >&2
+            exit 1
+          fi
+
+      - name: Build gem
+        run: bundle exec gem build kyber-rails.gemspec
