@@ -255,6 +255,89 @@ class ReaderTest < Minitest::Test
     assert_empty entered
   end
 
+  # A new NEXT_PAGE means the reader has finished scheduling and retiring work
+  # from our previous reply. Keep that read pending while inspecting the queues.
+  def reader_turn(*rows)
+    page(*rows)
+    assert_equal :next, take(@pg.progress)
+  end
+
+  %i[checks sends].each do |lane|
+    define_method("test_cancel_pending_#{lane}_while_workers_busy") do
+      entered = Queue.new
+      stale = Queue.new
+      @release = Queue.new
+      hold = -> { entered << Thread.current; @release.pop; true }
+      survivor = watch
+      await_registration(7)
+      assert_equal :next, take(@pg.progress)
+      reader_turn(row(1, 7, whole))
+      assert_equal 0, take(@frames).fetch("rev")
+      reader = @registry.instance_variable_get(:@readers).values.fetch(0)
+      pending = reader.instance_variable_get("@#{lane}")
+
+      blockers = 2.times.map do |index|
+        if lane == :checks
+          handle = watch(check: hold)
+          reader_turn
+        else
+          handle = watch { |_, &claim| hold.call if claim.call }
+          page
+          await_registration(8 + index)
+          assert_equal :next, take(@pg.progress)
+          reader_turn(row(2 + index, 8 + index, whole))
+        end
+        [handle, take(entered)]
+      end
+      assert_equal 2, blockers.map(&:last).uniq.size
+      blockers.each { |handle, _| handle.stop }
+      reader_turn
+      assert_equal [8, 9], 2.times.map { take(@pg.stops) }.sort if lane == :sends
+
+      samples = 8.times.map do |index|
+        before = pending.size
+        if lane == :checks
+          handle = watch(check: -> { stale << :check; true })
+          reader_turn
+        else
+          handle = watch { stale << :send }
+          page
+          await_registration(10 + index)
+          assert_equal :next, take(@pg.progress)
+          reader_turn(row(4 + index, 10 + index, whole))
+        end
+        assert_equal before + 1, pending.size
+        handle.stop
+        reader_turn
+        assert_equal 10 + index, take(@pg.stops) if lane == :sends
+        [pending.size, @registry.size]
+      end
+      warn "#{lane} pending/retained before release: #{samples.inspect}"
+      assert_equal [[0, 3]], samples.uniq
+      @release.close
+      @pg.notify(KEY)
+      take(@pg.drained)
+      page
+      replacement = lane == :checks ? 8 : 18
+      await_registration(replacement)
+      assert_equal 7, take(@pg.stops)
+      page(row(12, replacement, whole("survivor")))
+      assert_equal [1, [["survivor"]]], take(@frames).values_at("rev", "rows")
+      take(@pg.reads)
+      survivor.stop
+      @pg.draining = true
+      @pg.reply
+      @registry.shutdown
+      assert_equal replacement, take(@pg.stops)
+      assert_empty stale
+      assert_empty @frames
+      assert_equal 1, @boots.size
+      assert_equal 0, reader.size
+      assert_equal 0, pending.size
+      assert @pg.closed?
+    end
+  end
+
   def test_reauthorization_uses_fresh_baseline_and_retains_revision
     watch
     assert_equal 7, take(@pg.starts)

@@ -30,6 +30,38 @@ module Kyber
       class Unavailable < StandardError; end
       class Transient < StandardError; end
 
+      # The reader gate serializes enqueue, cancellation and worker handoff.
+      # Hash insertion order gives FIFO without leaving cancelled entries behind.
+      class Pending
+        def initialize(gate)
+          @gate = gate
+          @ready = ConditionVariable.new
+          @entries = {}
+        end
+
+        def size = @entries.size
+        def delete(attempt) = @entries.delete(attempt)
+
+        def <<(attempt)
+          raise ClosedQueueError if @closed
+          @entries[attempt] = true
+          @ready.signal
+        end
+
+        def pop
+          @gate.synchronize do
+            @ready.wait(@gate) while @entries.empty? && !@closed
+            @entries.shift&.first
+          end
+        end
+
+        def close
+          @closed = true
+          @ready.broadcast
+        end
+      end
+      private_constant :Pending
+
       class Handle
         def initialize(reader, attempt)
           @reader = reader
@@ -51,8 +83,8 @@ module Kyber
         @predecessor = predecessor
         @gate = Mutex.new
         @read, @write = IO.pipe
-        @checks = Queue.new
-        @sends = Queue.new
+        @checks = Pending.new(@gate)
+        @sends = Pending.new(@gate)
         @attempts = []
         @workers = []
         @retired = []
@@ -88,8 +120,8 @@ module Kyber
       def stop(attempt)
         @gate.synchronize do
           return if attempt.stopped
-          attempt.stopped = true
-          attempt.rows = nil
+          cancel(attempt)
+          finish_sends if @closing
           wake
         end
       end
@@ -104,13 +136,22 @@ module Kyber
 
       def shutdown
         @gate.synchronize do
-          @attempts.each { |attempt| attempt.stopped = true }
+          @attempts.each { |attempt| cancel(attempt) }
+          finish_sends if @closing
           wake
         end
         @thread&.join
       end
 
       private
+
+      def cancel(attempt)
+        attempt.stopped = true
+        attempt.rows = nil
+        # Once dequeued, only the running worker can release its reservation.
+        attempt.checking = false if @checks.delete(attempt)
+        attempt.sending = false if @sends.delete(attempt)
+      end
 
       def forget(attempt)
         @attempts.delete(attempt)
@@ -140,7 +181,7 @@ module Kyber
       rescue ThreadError
         fail_group(ERROR)
         if @workers.empty?
-          @sends.close
+          @gate.synchronize { @sends.close }
           while (attempt = @sends.pop)
             deliver(attempt)
           end
@@ -306,10 +347,17 @@ module Kyber
         @gate.synchronize do
           time = now
           @attempts.each do |attempt|
-            attempt.expire(time)
+            expire_attempt(attempt, time)
             schedule_send(attempt)
           end
         end
+      end
+
+      def expire_attempt(attempt, time)
+        return cancel(attempt) if attempt.send_by && time >= attempt.send_by
+        attempt.terminate(ERROR) if attempt.first_by && time >= attempt.first_by
+        attempt.terminate(ERROR) if attempt.check_by && time >= attempt.check_by
+        attempt.terminate(ERROR) if attempt.whole_by && time >= attempt.whole_by
       end
 
       def prepare
@@ -531,7 +579,7 @@ module Kyber
           frame = candidate.accept(rows) if rows
           return stop(attempt) unless attempt.live?
           terminal = @gate.synchronize do
-            attempt.expire(now)
+            expire_attempt(attempt, now)
             return if attempt.stopped
             return unless attempt.terminal || (frame && attempt.current?(generation))
             attempt.send_by = now + @limits[:operation_timeout]
@@ -540,14 +588,14 @@ module Kyber
           # Decoding may race a revocation. Claim immediately before handing off.
           outcome = attempt.emit.call(terminal || frame) do
             @gate.synchronize do
-              attempt.expire(now)
+              expire_attempt(attempt, now)
               !attempt.stopped && (terminal || attempt.current?(generation))
             end
           end
           return if outcome == :stale
           @gate.synchronize do
             if terminal || outcome == false
-              attempt.stopped = true
+              cancel(attempt)
             else
               attempt.window = candidate
               attempt.first_by = nil
@@ -593,7 +641,7 @@ module Kyber
       end
 
       def close
-        @checks.close
+        @gate.synchronize { @checks.close }
         disconnect
         warn "kyber-rails: cleanup uncertain" if @registration_pending || @unsubscribe_pending || !@registered.empty?
       rescue IOError, SystemCallError

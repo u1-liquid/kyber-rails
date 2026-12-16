@@ -42,13 +42,6 @@ module Kyber
         @rows = @granted = nil
       end
 
-      def expire(now)
-        @stopped = true if send_by && now >= send_by
-        terminate(Reader::ERROR) if first_by && now >= first_by
-        terminate(Reader::ERROR) if check_by && now >= check_by
-        terminate(Reader::ERROR) if whole_by && now >= whole_by
-      end
-
       def live?
         @alive.call
       rescue StandardError
