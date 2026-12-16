@@ -1,3 +1,5 @@
+require "timeout"
+
 module Kyber
   module Rails
     module Channel
@@ -12,7 +14,13 @@ module Kyber
         @kyber_pending ||= {}
         raise InvalidQuery unless stream.is_a?(String) && !stream.empty? && !@kyber_pending.key?(stream)
         query = Query.compile(relation, settings: settings, role: role)
-        options = authorization.empty? ? {policy: nil, context: nil, keys: []} : kyber_access(**authorization)
+        options = if authorization.empty?
+          {policy: nil, context: nil, keys: []}
+        else
+          Timeout.timeout(query.limits[:operation_timeout]) do
+            query.executor.call(true) { kyber_access(**authorization) }
+          end
+        end
         @kyber_pending[-stream] = [query, options.merge(alive: method(:kyber_live?))]
         nil
       rescue StandardError

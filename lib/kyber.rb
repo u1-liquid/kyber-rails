@@ -9,6 +9,20 @@ module Kyber
   Subscription = Data.define(:connection_parameters, :sql, :params, :settings, :role, :limits, :pool, :executor)
 
   class Client
+    class Watch
+      def initialize(handle)
+        @handle = handle
+      end
+
+      def stop
+        @handle.stop
+        @handle.join_if_idle
+        nil
+      end
+
+      def stopped? = @handle.stopped?
+    end
+
     DEFAULTS = {rows: 100_000, bytes: 1 << 20, watches: 64, publication_bytes: 16 << 20,
                 publication_timeout: 5, operation_timeout: 5, first_timeout: 15}.freeze
 
@@ -17,7 +31,7 @@ module Kyber
       raise ArgumentError unless %i[host dbname user].all? { |key| source[key].is_a?(String) && !source[key].empty? }
       raise ArgumentError if source[:host].include?(",") || source[:dbname].match?(/=|:\/\//) || source.key?(:service)
       source[:port] = Integer(source.fetch(:port, 5432))
-      @startup = Settings.normalize(Settings.startup(source.delete(:options)))
+      @startup = Settings.normalize(Settings.startup(source.delete(:options), strict: true))
       @connection = source.merge(application_name: "kyber-rails-reader", options: "")
         .transform_values { |v| -v.to_s }.freeze
       raise ArgumentError unless (limits.keys - DEFAULTS.keys).empty? && limits.all? do |key, value|
@@ -29,7 +43,7 @@ module Kyber
     end
 
     def build(sql, params, settings, role, pool: nil, executor: nil)
-      raise ArgumentError unless sql.is_a?(String) && !sql.empty? && params.is_a?(Array)
+      raise ArgumentError unless sql.is_a?(String) && !sql.empty? && !sql.include?("\0") && params.is_a?(Array)
       raise ArgumentError unless role.nil? || (role.is_a?(String) && !role.empty? && !role.include?("\0"))
       raise ArgumentError if params.any? { |v| v.is_a?(Array) || v.to_s.include?("\0") }
       encoder = PG::TextEncoder::Array.new
@@ -67,7 +81,8 @@ module Kyber
         block.call(event)
         true
       end
-      handle || raise(IOError, "subscription unavailable")
+      raise IOError, "subscription unavailable" unless handle
+      Watch.new(handle)
     end
 
     class Decoder

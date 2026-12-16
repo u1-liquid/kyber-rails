@@ -207,7 +207,7 @@ module Kyber
           raise ProtocolError unless notice[:relname] == "kyber_rails_acl_v1" && (key == "*" || /\A[0-9a-f]{64}\z/.match?(key))
           @gate.synchronize do
             targets = key == "*" ? @attempts : @index.fetch(key, [])
-            targets.each { |a| a.invalidate(now) if a.active? }
+            targets.each { |a| a.invalidate(now) if a.active? && a.policy }
           end
         end
       end
@@ -259,6 +259,7 @@ module Kyber
             command(ACCESS, [a.query.role, encoder.encode(names)]).one?
           return @gate.synchronize { a.terminate(ERROR) }
         end
+        return unless @gate.synchronize { a.active? && a.granted && a.generation == generation }
         @registration_pending = true
         tuples = command(SUBSCRIBE, [@channel, a.query.sql, a.query.params, encoder.encode(values.flatten), a.query.role])
         if tuples.first.is_a?(String)

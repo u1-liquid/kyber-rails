@@ -2,7 +2,8 @@ module Kyber
   module Settings
     module_function
 
-    def startup(options)
+    def startup(options, strict: false)
+      raise ArgumentError if options.to_s.end_with?("\\")
       result = {}
       tokens = options.to_s.scan(/(?:\\.|[^\\\s])+/).map { |s| s.gsub(/\\(.)/, '\1') }
       until tokens.empty?
@@ -11,13 +12,18 @@ module Kyber
         when "-c" then tokens.shift
         when /\A-c./ then flag[2..]
         when /\A--./ then flag[2..]
-        when /\Aendpoint=.+/ then next
+        when /\Aendpoint=.+/
+          raise ArgumentError if strict
+          next
         else raise ArgumentError, "unsupported startup option"
         end
         name, separator, value = entry.to_s.partition("=")
         raise ArgumentError if separator.empty?
         name = name.tr("-", "_")
-        next if reserved?(name)
+        if reserved?(name)
+          raise ArgumentError if strict
+          next
+        end
         result[name] = value
       end
       result

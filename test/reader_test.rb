@@ -114,6 +114,26 @@ class ReaderTest < Minitest::Test
     assert_empty @frames
   end
 
+  def test_epoch_change_discards_partial_and_restarts_cursor
+    watch
+    page(row(10, 7, whole.merge("continues" => true)))
+    @pg.epoch = 82
+    page(row(0, 0, epoch: 82, expired: true, told: 1))
+    assert_equal [0, 1000, 82], take(@pg.reads).drop(1)
+    @pg.reply([row(1, 8, whole("8"))])
+    assert_equal [["8"]], take(@frames).fetch("rows")
+    assert_empty @pg.stops
+  end
+
+  def test_missing_donor_discards_pending_data
+    watch
+    page(row(1, 7, whole.merge("continues" => true)))
+    page(row(3, -2, same: "2 7:2"))
+    assert_equal 7, take(@pg.stops)
+    page(row(4, 8, whole("4")))
+    assert_equal [["4"]], take(@frames).fetch("rows")
+  end
+
   def test_idle_owner_lost
     live = true
     watch(alive: -> { live })

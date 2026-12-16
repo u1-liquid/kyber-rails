@@ -296,6 +296,19 @@ class E2ETest < Minitest::Test
     warn "sibling raised; no query callback, no renewal, one unsubscribe, dead transport"
   end
 
+  def test_unclaimed_registration_expires_without_renewal
+    client = connect
+    PG.connect(Database.params("kyber_reader")) do |owner|
+      owner.exec_params("SELECT id FROM kyber.subscribe($1::bigint, $2::text)",
+        [SecureRandom.random_number((1 << 63) - 1) + 1, "SELECT id FROM messages"])
+      assert_equal [1, 0, 0], Database.counts
+    end
+    started = now
+    assert_nil client.receive(started + 90) { break if Database.counts.first.zero? }
+    counts(0)
+    warn "unrenewed lease removed after #{(now - started).round(2)}s"
+  end
+
   def test_orphan_recovery
     clients = [watch(connect, 11), watch(connect, 11)]
     counts(2)
@@ -355,7 +368,7 @@ class E2ETest < Minitest::Test
     error = target.receive(now + 10)
     assert_operator target.message_bytes, :<=, max
     warn "Cable bytes: survivor=#{survivor.message_bytes} target_error=#{target.message_bytes}"
-    assert_equal({"identifier" => target.identifier, "message" => Kyber::Rails::Reader::ERROR}, error)
+    assert_equal({"identifier" => target.identifier, "message" => Kyber::Rails::Reader::ERROR.merge("stream" => "default")}, error)
     retire(1, 1)
     change(survivor, 2, "UPDATE messages SET body='after' WHERE room_id=$1 AND id=50")
     assert_nil target.receive(now)

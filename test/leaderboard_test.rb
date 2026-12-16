@@ -39,6 +39,8 @@ class LeaderboardTest < Minitest::Test
     events = Queue.new
     handle = client.subscribe(SQL) { |event| events << event }
     assert_ranking(events)
+    2.times { handle.stop }
+    assert_equal [0, 0, 0], Database.counts
   ensure
     handle&.stop
     client&.close

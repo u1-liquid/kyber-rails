@@ -108,14 +108,24 @@ module Kyber
         end
 
         def stop = @reader.stop(@attempt)
+        def join_if_idle = @reader.join_if_idle
         def stopped? = @attempt.stopped
       end
 
       attr_reader :thread
 
+      def join_if_idle
+        join = @gate.synchronize do
+          next if @workers.include?(Thread.current) || @attempts.any? { |a| !a.stopped }
+          @retiring = true
+          @thread
+        end
+        join&.join
+      end
+
       def reserve(query, policy, context, keys, alive, emit)
         @gate.synchronize do
-          return :retiring if @closing
+          return :retiring if @closing || @retiring
           return if @attempts.size >= 64 || query.connection_parameters != @params
           attempt = Attempt.new(query, policy, context, keys, alive, emit, now)
           @attempts << attempt
@@ -176,8 +186,10 @@ module Kyber
         if generation && !attempt.policy
           allowed = true
         elsif generation
-          allowed = execute(attempt, true) do
-            attempt.policy.ready?.equal?(true) && attempt.policy.call(**attempt.context).equal?(true)
+          allowed = Timeout.timeout(attempt.query.limits[:operation_timeout]) do
+            execute(attempt, true) do
+              attempt.policy.ready?.equal?(true) && attempt.policy.call(**attempt.context).equal?(true)
+            end
           end
         end
       rescue StandardError

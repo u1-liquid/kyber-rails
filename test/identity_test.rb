@@ -53,7 +53,41 @@ class IdentityTest < Minitest::Test
     end
   end
 
+  def test_database_isolation
+    @admin.exec("CREATE DATABASE other_kyber")
+    PG.connect(**Database.params("postgres"), dbname: "other_kyber") do |other|
+      other.exec(<<~SQL)
+        CREATE EXTENSION kyber;
+        CREATE SCHEMA east;
+        CREATE TABLE east.items(label text);
+        INSERT INTO east.items VALUES ('other');
+        GRANT USAGE ON SCHEMA east TO kyber_reader;
+        GRANT SELECT ON east.items TO kyber_reader;
+        GRANT EXECUTE ON FUNCTION kyber.version(), kyber.subscribe(bigint,text,text[],text[],regrole),
+          kyber.next(bigint,bigint,integer,bigint,pg_lsn,bigint), kyber.unsubscribe(bigint) TO kyber_reader;
+      SQL
+      clients = [@params, @params.merge(dbname: "other_kyber")].map { |params| Kyber::Client.new(connection: params) }
+      queues = clients.map do |client|
+        events = Queue.new
+        client.subscribe("SELECT label FROM items", settings: {"search_path" => "east", "app.tenant" => "a"}) { |event| events << event }
+        events
+      end
+      assert_equal [["east"]], queues.first.pop(timeout: 10).fetch("rows")
+      assert_equal [["other"]], queues.last.pop(timeout: 10).fetch("rows")
+      other.exec("UPDATE east.items SET label='changed'")
+      assert_equal ["a", 0, ["changed"]], queues.last.pop(timeout: 10).fetch("edits").last
+      @admin.exec("UPDATE east.items SET label='local' WHERE tenant='a'")
+      assert_equal ["a", 0, ["local"]], queues.first.pop(timeout: 10).fetch("edits").last
+      clients.each(&:close)
+      Kyber::Rails::Registry.shutdown
+      assert_equal [0, 0, 0], Database.counts(other)
+    end
+  end
+
   def test_conflicts
+    ["-c role=viewer", "-c kyber.worker=on", "-x", "endpoint=unknown"].each do |options|
+      assert_raises(ArgumentError) { Kyber::Client.new(connection: @params.merge(options: options)) }
+    end
     assert_raises(Kyber::Rails::InvalidQuery) { Kyber.subscribe(EastItem.all) {} }
     assert_raises(Kyber::Rails::InvalidQuery) { Kyber.subscribe(EastItem.all, settings: {"app.tenant" => "b"}) {} }
     client = Kyber::Client.new(connection: @params)

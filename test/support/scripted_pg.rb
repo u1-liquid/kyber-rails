@@ -10,6 +10,7 @@ class ScriptedPG
   attr_reader :socket_io, :commands, :reads, :starts, :stops, :after_values, :owners, :progress
   attr_accessor :pause_start, :version, :lease, :fail_stop, :draining
   attr_reader :finished
+  attr_accessor :epoch
 
   def initialize
     @socket_io, @writer = IO.pipe
@@ -22,6 +23,7 @@ class ScriptedPG
     @notices = []
     @version = "0.1.1"
     @lease = 4
+    @epoch = 81
     @id = 6
   end
 
@@ -81,7 +83,7 @@ class ScriptedPG
   end
 
   def registered(id)
-    reply([{"id" => id.to_s, "epoch" => "81", "lease" => lease.to_s}])
+    reply([{"id" => id.to_s, "epoch" => epoch.to_s, "lease" => lease.to_s}])
   end
 
   def notify(key)
