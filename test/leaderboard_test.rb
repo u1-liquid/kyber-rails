@@ -64,6 +64,12 @@ class LeaderboardTest < Minitest::Test
   def test_relation
     relation = Score.select("player, sum(points)::int AS total").group(:player).order("total DESC, player").limit(2)
     warn relation.to_sql
+    relation.load
     assert_equal relation.to_sql, Kyber::Rails::Query.compile(relation).sql
+    events = Queue.new
+    handle = Kyber.subscribe(relation) { |event| events << event }
+    assert_ranking(events)
+  ensure
+    handle&.stop
   end
 end

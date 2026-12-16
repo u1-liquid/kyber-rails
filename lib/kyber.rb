@@ -5,7 +5,7 @@ require_relative "kyber/rails/reader"
 require_relative "kyber/rails/registry"
 
 module Kyber
-  Subscription = Data.define(:connection_parameters, :sql, :params, :settings, :role, :limits)
+  Subscription = Data.define(:connection_parameters, :sql, :params, :settings, :role, :limits, :pool)
 
   class Client
     def initialize(connection:, limits: {})
@@ -16,11 +16,16 @@ module Kyber
       @lock = Mutex.new
     end
 
-    def subscribe(sql, params: [], settings: {}, role: nil, &block)
-      raise ArgumentError unless block
+    def build(sql, params, settings, role, pool: nil)
       encoder = PG::TextEncoder::Array.new
       values = {"search_path" => "public", "TimeZone" => "UTC", "DateStyle" => "ISO, MDY"}.merge(settings)
-      query = Subscription.new(@connection, -sql, encoder.encode(params), encoder.encode(values.flatten), role, @limits)
+      Subscription.new(@connection, -sql, encoder.encode(params).freeze, encoder.encode(values.flatten).freeze,
+        role && -role, @limits, pool)
+    end
+
+    def subscribe(sql, params: [], settings: {}, role: nil, &block)
+      raise ArgumentError unless block
+      query = build(sql, params, settings, role)
       @lock.synchronize do
         raise IOError, "closed" unless @handles
         handle = self.class.watch(query, &block)
