@@ -39,7 +39,7 @@ The message disappears. Exit psql with `\q`.
 
 ## How it works
 
-`Gemfile` loads the parent gem from `..`. `MessagesChannel` streams the latest 50 rows by descending ID. The browser reverses that order for reading, replaces the list on a snapshot and applies consecutive deltas by string ID. A row can leave the window without being deleted. Reconnecting gets a new snapshot. HTTP posts only insert rows; there are no model broadcasts or refresh queries.
+`Gemfile` loads the parent gem from `..` and pins the Rails components explicitly. `MessagesChannel` streams the latest 50 rows by descending ID on `default`. The browser checks the three columns, applies positional edits in order, then reverses the rows for display. IDs and the limit are chat rules, not Kyber requirements. A gap or reset starts a new subscription with a fresh nonce (two retries); rejection or error stops it. Reconnecting gets a new snapshot. HTTP posts only insert rows; there are no model broadcasts or refresh queries.
 
 This is a local demo, not an authentication system. Each browser gets a signed guest cookie. All guests share the lobby permission in `rooms`; triggers notify the policy reader when it changes. Rails uses `chat_app`, not the administrator. The database has no published port and the web port binds only to loopback. Do not expose the demo or reuse its passwords. Restarting Rails rotates its signing key; reopen the page for a new identity.
 

@@ -19,7 +19,7 @@ function render(label) {
   send.disabled = !state || sending
   document.querySelector('#empty').hidden = state?.rows.length !== 0
   const rows = state ? state.rows.toReversed() : []
-  list.replaceChildren(...rows.map(({ author, body }) => {
+  list.replaceChildren(...rows.map(([, author, body]) => {
     const item = document.createElement('li')
     item.classList.toggle('mine', author === guest)
     const name = document.createElement('strong')
@@ -44,6 +44,7 @@ function join() {
   subscription = cable.subscriptions.create({ channel: 'MessagesChannel', nonce: crypto.randomUUID() }, {
     received(frame) {
       if (this !== subscription) return
+      if (frame?.stream !== 'default') return stop()
       if (frame?.type === 'error') return stop()
       try {
         state = applyFrame(state, frame)
