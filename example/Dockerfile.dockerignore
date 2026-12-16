@@ -1,0 +1,10 @@
+*
+!lib/
+!kyber-rails.gemspec
+!example/
+example/*
+!example/Gemfile*
+!example/config.ru
+!example/app/
+!example/public/
+!example/db/
