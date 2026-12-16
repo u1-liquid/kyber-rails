@@ -116,15 +116,17 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "4.0.9"
-      - name: Read registry version and download the gem
+      - name: Find the accessible package and download the exact version
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh api "$PACKAGE" | jq -er 'select(.name == "kyber-rails") | "\(.html_url) visibility: \(.visibility)"' | tee -a "$GITHUB_STEP_SUMMARY"
-          gh api --paginate --slurp "$PACKAGE/versions?per_page=100" |
-            jq -e 'add | any(.name == env.EXPECTED_VERSION)'
-          curl --fail --silent --show-error --user "$GITHUB_ACTOR:$GH_TOKEN" \
+          gh api --paginate --slurp '/users/u1-liquid/packages?package_type=rubygems&per_page=100' |
+            jq -er 'add | map(select(.name == "kyber-rails")) | select(length == 1) | .[0] |
+              select(.html_url and .visibility) | "\(.html_url) visibility: \(.visibility)"' |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --user "$GITHUB_ACTOR:$GH_TOKEN" \
             "$REGISTRY/gems/kyber-rails-$EXPECTED_VERSION.gem" --output downloaded.gem
       - name: Check original bytes and load outside Bundler
         shell: bash
@@ -132,6 +134,8 @@ jobs:
           DIGEST: ${{ needs.publish.outputs.digest || inputs.original_sha256 }}
         run: |
           printf '%s  downloaded.gem\n' "$DIGEST" | sha256sum --check -
+          gem specification --local ./downloaded.gem name | grep -Fx -- '--- kyber-rails'
+          gem specification --local ./downloaded.gem version | grep -Fx "version: $EXPECTED_VERSION"
           export GEM_HOME="$RUNNER_TEMP/core" GEM_PATH="$RUNNER_TEMP/core"
           gem install --no-document pg:1.6.3 json:2.21.2
           gem install --local --no-document ./downloaded.gem
