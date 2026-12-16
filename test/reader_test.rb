@@ -2,14 +2,22 @@ require "test_helper"
 require "support/scripted_pg"
 
 class ReaderTest < Minitest::Test
-  Query = Data.define(:sql, :columns, :limit, :connection_parameters)
+  Query = Data.define(:sql, :columns, :connection_parameters) do
+    def limits = Kyber::Client::DEFAULTS
+    def pool = nil
+    def executor = nil
+    def role = nil
+    def params = nil
+    def settings = {}
+  end
   KEY = "a" * 64
-  ERROR = {"type" => "error", "code" => "unavailable"}
-  RESET = {"type" => "reset"}
+  ERROR = { "type" => "error", "code" => "unavailable" }
+  RESET = { "type" => "reset" }
 
   def setup
     @pg = ScriptedPG.new
-    @query = Query.new("SELECT id FROM messages LIMIT 1", [["id", 20]], 1, {})
+    @query = Query.new("SELECT id FROM messages LIMIT 1", [ [ "id", 20 ] ],
+                       { host: "test", port: "5432", dbname: "test", user: "reader" })
     @frames, @checks, @boots = Queue.new, Queue.new, Queue.new
     @time = 0.0
     @registry = Kyber::Rails::Registry.new(connector: ->(params) { @boots << params; @pg }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) + @time })
@@ -34,18 +42,18 @@ class ReaderTest < Minitest::Test
     policy = Object.new
     policy.define_singleton_method(:ready?) { pg.commands.any? { |sql, _| sql.include?("LISTEN") } }
     policy.define_singleton_method(:call) { |room:| checks << room; check.call }
-    handle = @registry.start(@query, policy: policy, context: {room: key}, keys: [key], alive: alive,
+    handle = @registry.start(@query, policy: policy, context: { room: key }, keys: [ key ], alive: alive,
                              &(emit || ->(message) { @frames << message }))
     refute_nil handle, "confirmed watch must reserve a slot"
     handle
   end
 
   def row(seq, sub, body)
-    {"seq" => seq.to_s, "sub" => sub.to_s, "body" => body.to_json}
+    { "seq" => seq.to_s, "sub" => sub.to_s, "body" => body.to_json }
   end
 
   def whole(id = "1", n = 1)
-    {"n" => n, "cols" => @query.columns, "rows" => [[id]], "digest" => Kyber::Rails::Result.digest([[id]])}
+    { "n" => n, "cols" => @query.columns, "rows" => [ [ id ] ], "digest" => Kyber::Core::Result.digest([ [ id ] ]) }
   end
 
   def page(*rows)
@@ -57,20 +65,20 @@ class ReaderTest < Minitest::Test
     handle = watch
     assert_equal 7, take(@pg.starts)
     page
-    page(row(0, 0, waiting: true), row(0, 0, waiting: {for: "transactions", seconds: 0.1, blockers: []}, epoch: 81))
+    page(row(0, 0, waiting: true), row(0, 0, waiting: { for: "transactions", seconds: 0.1, blockers: [] }, epoch: 81))
     page(row(10, 7, whole))
     assert_equal "snapshot", take(@frames)["type"]
     page(row(10, 7, whole))
     page(row(13, 7, warning: "ignored"))
     page(row(19, 7, n: 2, edits: [], digest: whole["digest"]))
-    page(row(26, 7, n: 3, edits: [["r", 0]], digest: Kyber::Rails::Result.digest([])))
-    assert_equal ["delta", 1, ["1"]], take(@frames).values_at("type", "rev", "remove")
+    page(row(26, 7, n: 3, edits: [ [ "r", 0 ] ], digest: Kyber::Core::Result.digest([])))
+    assert_equal [ "delta", 1, [ [ "r", 0 ] ] ], take(@frames).values_at("type", "rev", "edits")
     take(@pg.reads)
     2.times { handle.stop }
     @pg.reply
     assert_equal 7, take(@pg.stops)
     @registry.shutdown
-    assert_equal [0, 0, 0, 10, 10, 13, 19, 26], @pg.after_values
+    assert_equal [ 0, 0, 0, 10, 10, 13, 19, 26 ], @pg.after_values
     assert_equal 1, @checks.size
     assert_equal 1, @pg.owners.uniq.size
     sql, binds = @pg.commands.find { |statement, _| statement.include?("kyber.subscribe(") }
@@ -99,11 +107,32 @@ class ReaderTest < Minitest::Test
     watch
     page(row(10, 7, whole.merge("continues" => true)))
     page(row(0, 0, expired: true, epoch: 81, told: 4))
+    @pg.lease = 5
     page(row(0, 0, expired: true, epoch: 81, told: 5))
-    assert_equal RESET, take(@frames)
     assert_equal 7, take(@pg.stops)
-    @registry.shutdown
+    page(row(11, 8, whole("2")))
+    assert_equal [ [ "2" ] ], take(@frames).fetch("rows")
     assert_empty @frames
+  end
+
+  def test_epoch_change_discards_partial_and_restarts_cursor
+    watch
+    page(row(10, 7, whole.merge("continues" => true)))
+    @pg.epoch = 82
+    page(row(0, 0, epoch: 82, expired: true, told: 1))
+    assert_equal [ 0, 1000, 82 ], take(@pg.reads).drop(1)
+    @pg.reply([ row(1, 8, whole("8")) ])
+    assert_equal [ [ "8" ] ], take(@frames).fetch("rows")
+    assert_empty @pg.stops
+  end
+
+  def test_missing_donor_discards_pending_data
+    watch
+    page(row(1, 7, whole.merge("continues" => true)))
+    page(row(3, -2, same: "2 7:2"))
+    assert_equal 7, take(@pg.stops)
+    page(row(4, 8, whole("4")))
+    assert_equal [ [ "4" ] ], take(@frames).fetch("rows")
   end
 
   def test_idle_owner_lost
@@ -114,7 +143,7 @@ class ReaderTest < Minitest::Test
     @pg.reply
     assert_equal 7, take(@pg.stops)
     @registry.shutdown
-    assert_equal [0], @pg.after_values
+    assert_equal [ 0 ], @pg.after_values
     assert_empty @frames
   end
 
@@ -157,7 +186,7 @@ class ReaderTest < Minitest::Test
       break if event == 8
       page
     end
-    [donor, sibling]
+    [ donor, sibling ]
   end
 
   def test_donor_stop_between_pages
@@ -166,23 +195,36 @@ class ReaderTest < Minitest::Test
     assert_equal 10, take(@pg.reads)[1]
     assert_empty @frames
     donor.stop
-    @pg.reply([row(19, -2, same: "10 8:4")])
+    @pg.reply([ row(19, -2, same: "10 8:4") ])
     assert_equal 7, take(@pg.stops)
-    assert_equal [{"id" => "1"}], take(@frames).fetch("rows")
+    assert_equal [ [ "1" ] ], take(@frames).fetch("rows")
     assert_equal 19, take(@pg.reads)[1]
-    @pg.reply([row(19, -2, same: "10 8:4"), row(22, 8, n: 5, edits: [["r", 0]], digest: Kyber::Rails::Result.digest([]))])
+    @pg.reply([ row(19, -2, same: "10 8:4"), row(22, 8, n: 5, edits: [ [ "r", 0 ] ], digest: Kyber::Core::Result.digest([])) ])
     assert_equal 1, take(@frames).fetch("rev")
     sibling.stop
   end
 
+  def await_registration(id)
+    loop do
+      event = take(@pg.progress)
+      return if event == id
+      page if event == :next
+    end
+  end
+
   def test_bad_digest_only_resets_one_target
     pair
+    take(@pg.progress)
     page(row(1, 7, whole.merge("digest" => "bad", "continues" => true)), row(2, 8, whole("8")))
     assert_equal 7, take(@pg.stops)
-    frames = [take(@frames), take(@frames)]
-    assert_includes frames, RESET
-    assert_includes frames, {"type" => "snapshot", "rev" => 0, "rows" => [{"id" => "8"}]}
-    page(row(3, 8, whole("9", 7)))
+    assert_equal [ [ "8" ] ], take(@frames).fetch("rows")
+    await_registration(9)
+    take(@pg.progress)
+    page(row(3, 9, whole.merge("digest" => "bad")))
+    await_registration(10)
+    page(row(4, 10, whole.merge("digest" => "bad")))
+    assert_equal ERROR, take(@frames)
+    page(row(5, 8, whole("9", 7)))
     assert_equal 1, take(@frames).fetch("rev")
   end
 
@@ -207,10 +249,93 @@ class ReaderTest < Minitest::Test
     assert_equal 0, take(entered)["rev"]
     page(row(2, 7, whole("2", 2)))
     page(row(3, 7, whole("3", 3)), row(4, 8, whole("8")))
-    assert_equal [{"id" => "8"}], take(@frames)["rows"]
+    assert_equal [ [ "8" ] ], take(@frames)["rows"]
     @release << true
-    assert_equal [1, ["1"], ["3"]], take(entered).values_at("rev", "remove", "order")
+    assert_equal [ 1, "snapshot", [ [ "3" ] ] ], take(entered).values_at("rev", "type", "rows")
     assert_empty entered
+  end
+
+  # A new NEXT_PAGE means the reader has finished scheduling and retiring work
+  # from our previous reply. Keep that read pending while inspecting the queues.
+  def reader_turn(*rows)
+    page(*rows)
+    assert_equal :next, take(@pg.progress)
+  end
+
+  %i[checks sends].each do |lane|
+    define_method("test_cancel_pending_#{lane}_while_workers_busy") do
+      entered = Queue.new
+      stale = Queue.new
+      @release = Queue.new
+      hold = -> { entered << Thread.current; @release.pop; true }
+      survivor = watch
+      await_registration(7)
+      assert_equal :next, take(@pg.progress)
+      reader_turn(row(1, 7, whole))
+      assert_equal 0, take(@frames).fetch("rev")
+      reader = @registry.instance_variable_get(:@readers).values.fetch(0)
+      pending = reader.instance_variable_get("@#{lane}")
+
+      blockers = 2.times.map do |index|
+        if lane == :checks
+          handle = watch(check: hold)
+          reader_turn
+        else
+          handle = watch { |_, &claim| hold.call if claim.call }
+          page
+          await_registration(8 + index)
+          assert_equal :next, take(@pg.progress)
+          reader_turn(row(2 + index, 8 + index, whole))
+        end
+        [ handle, take(entered) ]
+      end
+      assert_equal 2, blockers.map(&:last).uniq.size
+      blockers.each { |handle, _| handle.stop }
+      reader_turn
+      assert_equal [ 8, 9 ], 2.times.map { take(@pg.stops) }.sort if lane == :sends
+
+      samples = 8.times.map do |index|
+        before = pending.size
+        if lane == :checks
+          handle = watch(check: -> { stale << :check; true })
+          reader_turn
+        else
+          handle = watch { stale << :send }
+          page
+          await_registration(10 + index)
+          assert_equal :next, take(@pg.progress)
+          reader_turn(row(4 + index, 10 + index, whole))
+        end
+        assert_equal before + 1, pending.size
+        handle.stop
+        reader_turn
+        assert_equal 10 + index, take(@pg.stops) if lane == :sends
+        [ pending.size, @registry.size ]
+      end
+      warn "#{lane} pending/retained before release: #{samples.inspect}"
+      assert_equal [ [ 0, 3 ] ], samples.uniq
+      @release.close
+      @pg.notify(KEY)
+      take(@pg.drained)
+      page
+      replacement = lane == :checks ? 8 : 18
+      await_registration(replacement)
+      assert_equal 7, take(@pg.stops)
+      page(row(12, replacement, whole("survivor")))
+      assert_equal [ 1, [ [ "survivor" ] ] ], take(@frames).values_at("rev", "rows")
+      take(@pg.reads)
+      survivor.stop
+      @pg.draining = true
+      @pg.reply
+      @registry.shutdown
+      assert_equal replacement, take(@pg.stops)
+      assert_empty stale
+      assert_empty @frames
+      assert_equal 1, @boots.size
+      assert_equal 0, reader.size
+      assert_equal 0, pending.size
+      assert @pg.closed?
+    end
   end
 
   def test_reauthorization_uses_fresh_baseline_and_retains_revision
@@ -223,7 +348,7 @@ class ReaderTest < Minitest::Test
     assert_equal 7, take(@pg.stops)
     assert_equal 8, take(@pg.starts)
     page(row(3, 8, whole), row(4, 8, whole("3", 7)))
-    assert_equal [1, ["1"], ["3"]], take(@frames).values_at("rev", "remove", "order")
+    assert_equal [ 1, "snapshot", [ [ "3" ] ] ], take(@frames).values_at("rev", "type", "rows")
     assert_equal 2, @checks.size
     assert_empty @frames
   end
@@ -286,7 +411,7 @@ class ReaderTest < Minitest::Test
   def test_malformed_notification_fences_everyone
     pair
     @pg.notify("malformed")
-    assert_equal [RESET, RESET], [take(@frames), take(@frames)]
+    assert_equal [ RESET, RESET ], [ take(@frames), take(@frames) ]
     take(@pg.finished)
     assert_empty @frames
   end
@@ -315,10 +440,11 @@ class ReaderTest < Minitest::Test
     end
     second.stop
     @pg.lease = 5
+    @pg.pause_start = false
     @pg.registered(8)
-    assert_equal RESET, take(@frames)
-    assert_equal [7, 8], [take(@pg.stops), take(@pg.stops)].sort
-    take(@pg.finished)
+    assert_equal [ 7, 8 ], [ take(@pg.stops), take(@pg.stops) ].sort
+    page(row(1, 9, whole))
+    assert_equal 0, take(@frames)["rev"]
     assert_empty @frames
   end
 
@@ -358,7 +484,7 @@ class ReaderTest < Minitest::Test
     assert_equal 7, take(@pg.starts)
     old.stop
     page(row(1, 7, whole("2")))
-    assert_equal [{"id" => "2"}], take(@frames)["rows"]
+    assert_equal [ [ "2" ] ], take(@frames)["rows"]
     take(@pg.reads)
     current.stop
     @pg.reply
@@ -367,13 +493,13 @@ class ReaderTest < Minitest::Test
     refute @pg.owners.any?(&:alive?)
   end
 
-  {zero: [0, 0, {epoch: 0, waiting: true}], changed: [0, 0, {epoch: 82, expired: true, told: 1}],
-   foreign: [11, 99, {warning: "x"}], proof: [11, -1, {}], malformed: [11, 7, []]}.each do |name, args|
+  { zero: [ 0, 0, { epoch: 0, waiting: true } ], changed: [ 0, 0, { epoch: -1, expired: true, told: 1 } ],
+   foreign: [ 11, 99, { warning: "x" } ], proof: [ 11, -1, {} ], malformed: [ 11, 7, [] ] }.each do |name, args|
     define_method("test_interrupted_publication_#{name}") do
       pair
       page(row(10, 7, whole.merge("continues" => true)))
       page(row(*args))
-      assert_equal [RESET, RESET], [take(@frames), take(@frames)]
+      assert_equal [ RESET, RESET ], [ take(@frames), take(@frames) ]
       @registry.shutdown
       assert_empty @frames
     end
@@ -390,24 +516,32 @@ class ReaderTest < Minitest::Test
     assert_empty attempted
   end
 
-  {oid: RESET, gap: RESET, oversize: ERROR, query: ERROR}.each do |fault, expected|
+  { oid: :repair, gap: :repair, query: ERROR.merge("error" => "sensitive statement") }.each do |fault, expected|
     define_method("test_isolated_#{fault}") do
       first = Queue.new
       pair { |frame| first << frame }
+      take(@pg.progress)
       page(row(1, 7, whole))
       assert_equal 0, take(first)["rev"]
       bad = case fault
-      when :oid then whole.merge("cols" => [["id", 23]])
-      when :gap then {"n" => 3, "edits" => [], "digest" => whole["digest"]}
-      when :oversize then whole.merge("rows" => [["1" * (1 << 20)]])
-      when :query then {"error" => "sensitive statement"}
+      when :oid then whole.merge("cols" => [ [ "id", -1 ] ])
+      when :gap then { "n" => 3, "edits" => [], "digest" => whole["digest"] }
+      when :query then { "error" => "sensitive statement" }
       end
+      take(@pg.progress)
       page(row(2, 7, bad.merge("continues" => true)), row(3, 8, whole("8")))
-      assert_equal expected, take(first)
+      if expected == :repair
+        assert_equal 7, take(@pg.stops)
+        await_registration(9)
+        page(row(4, 9, whole("4")))
+        assert_equal [ 1, [ [ "4" ] ] ], take(first).values_at("rev", "rows")
+      else
+        assert_equal expected, take(first)
+        assert_equal 7, take(@pg.stops)
+      end
       assert_equal 0, take(@frames)["rev"]
-      page(row(4, 8, whole("9", 5)))
+      page(row(5, 8, whole("9", 5)))
       assert_equal 1, take(@frames)["rev"]
-      assert_equal 7, take(@pg.stops)
       assert_empty first
     end
   end
@@ -432,7 +566,7 @@ class ReaderTest < Minitest::Test
     count.times do
       take(@pg.reads)
       @time += 4
-      @pg.reply([row(0, 0, waiting: true)])
+      @pg.reply([ row(0, 0, waiting: true) ])
     end
   end
 
@@ -463,7 +597,7 @@ class ReaderTest < Minitest::Test
     page(row(2, 8, whole))
     waiting_pages(4)
     page(row(3, 8, whole("3", 2)))
-    assert_equal ["delta", 1, ["3"]], take(@frames).values_at("type", "rev", "order")
+    assert_equal [ "snapshot", 1, [ [ "3" ] ] ], take(@frames).values_at("type", "rev", "rows")
     assert_empty @frames
     replace_subscription
     waiting_pages(4)
@@ -501,7 +635,7 @@ class ReaderTest < Minitest::Test
     waiting_pages(3)
     take(@pg.reads)
     @time += 2
-    @pg.reply([row(1, 7, whole)])
+    @pg.reply([ row(1, 7, whole) ])
     assert_equal ERROR, take(@frames)
   end
 
@@ -510,11 +644,11 @@ class ReaderTest < Minitest::Test
     take(@pg.reads)
     @time += 4
     3.times do
-      @pg.reply([row(0, 0, waiting: true)])
+      @pg.reply([ row(0, 0, waiting: true) ])
       take(@pg.reads)
       @time += 4
     end
-    @pg.reply([row(20, 7, whole)])
+    @pg.reply([ row(20, 7, whole) ])
     assert_equal ERROR, take(@frames)
     @registry.shutdown
     assert_empty @frames
@@ -549,21 +683,23 @@ class ReaderTest < Minitest::Test
     assert_equal 1, @pg.starts.size
   end
 
-  def test_setup_failure
-    @pg.version = "0.1.0"
-    watch
-    assert_equal ERROR, take(@frames)
-    @registry.shutdown
-    assert @pg.closed?
-    assert_empty @pg.starts
-    assert_empty @checks
+  %w[db login].each do |field|
+    define_method("test_wrong_session_#{field}") do
+      @pg.session[field] = "other"
+      watch
+      assert_equal ERROR, take(@frames)
+      @registry.shutdown
+      assert @pg.closed?
+      assert_empty @pg.starts
+      assert_empty @checks
+    end
   end
 
   def test_failed_owner_launch_releases_descriptors
     Thread.stub(:new, ->(*) { raise ThreadError }) do
-      assert_nil @registry.start(@query, policy: nil, context: {}, keys: [KEY], alive: -> { true }) { flunk }
+      assert_nil @registry.start(@query, policy: nil, context: {}, keys: [ KEY ], alive: -> { true }) { flunk }
     end
-    reader = @registry.instance_variable_get(:@reader)
+    reader = @registry.instance_variable_get(:@readers).values.first
     @registry.shutdown
     assert reader.instance_variable_get(:@read).closed?
     assert reader.instance_variable_get(:@write).closed?
@@ -582,7 +718,7 @@ class ReaderTest < Minitest::Test
   def test_policy_queue_failure
     watch
     take(@pg.reads)
-    @registry.instance_variable_get(:@reader).instance_variable_get(:@checks).close
+    @registry.instance_variable_get(:@readers).values.first.instance_variable_get(:@checks).close
     @pg.notify(KEY)
     take(@pg.drained)
     @pg.reply
@@ -612,25 +748,11 @@ class ReaderTest < Minitest::Test
     assert_empty @frames
   end
 
-  def test_projected_frame_overflow
-    @query = @query.with(columns: [["id", 20], ["body", 25]], limit: 50)
-    rows = 50.times.map { |i| [i.to_s, ""] }
-    max = Kyber::Rails::Result::MAX_BYTES
-    rows.first[1] = "x" * (max - JSON.generate(rows).bytesize - 300)
-    body = {n: 1, cols: @query.columns, rows: rows, digest: Kyber::Rails::Result.digest(rows)}
-    assert_operator JSON.generate(body).bytesize, :<, max
-    watch
-    page(row(1, 7, body))
-    assert_equal ERROR, take(@frames)
-  end
-
-  def test_capacity_and_single_boot
+  def test_concurrent_reservations_share_one_boot_and_restart_after_shutdown
     @release = Queue.new
     check = -> { @release.pop }
     handles = 12.times.map { Thread.new { watch(check: check) } }.map(&:value)
-    52.times { handles << watch(check: check) }
-    assert_equal 64, @registry.size
-    assert_nil @registry.start(@query, policy: nil, context: {}, keys: [KEY], alive: -> { true }) { flunk }
+    assert_equal handles.size, @registry.size
     take(@boots)
     assert_empty @boots
     handles.each(&:stop)
@@ -641,20 +763,20 @@ class ReaderTest < Minitest::Test
     assert @pg.closed?
     @pg = ScriptedPG.new
     @release = Queue.new
-    second = 64.times.map { watch(check: check) }
-    assert_equal 64, @registry.size
-    second.each(&:stop)
+    second = watch(check: check)
+    assert_equal 1, @registry.size
+    second.stop
   end
 end
 
 class PublicationTest < Minitest::Test
-  Publication = Kyber::Rails::Publication
-  ProtocolError = Kyber::Rails::ProtocolError
-  COLUMNS = [["id", 20], ["body", 25]]
+  Publication = Kyber::Core::Publication
+  ProtocolError = Kyber::Core::ProtocolError
+  COLUMNS = [ [ "id", 20 ], [ "body", 25 ] ]
 
   def whole(id)
-    rows = [[id, "body #{id}"]]
-    {"cols" => COLUMNS, "rows" => rows, "digest" => Kyber::Rails::Result.digest(rows), "n" => 1}
+    rows = [ [ id, "body #{id}" ] ]
+    { "cols" => COLUMNS, "rows" => rows, "digest" => Kyber::Core::Result.digest(rows), "n" => 1 }
   end
 
   def test_packed_aliases_across_pages
@@ -664,15 +786,15 @@ class PublicationTest < Minitest::Test
     assert_nil publication.accept(10, 7, first.merge("continues" => true).to_json)
     assert_nil publication.accept(12, 6, second.merge("continues" => true).to_json)
     records = publication.accept(19, -2, '{"same":"10 8:1 9:4;12 11:2"}')
-    assert_equal [7, 6, 8, 9, 11], records.map(&:first)
-    assert_equal [1, 1, 1, 4, 2], records.map { |_, body| body.fetch("n") }
-    assert_equal [first, first.merge("n" => 4), second.merge("n" => 2)], records.drop(2).map(&:last)
+    assert_equal [ 7, 6, 8, 9, 11 ], records.map(&:first)
+    assert_equal [ 1, 1, 1, 4, 2 ], records.map { |_, body| body.fetch("n") }
+    assert_equal [ first, first.merge("n" => 4), second.merge("n" => 2) ], records.drop(2).map(&:last)
     records.reject { |id, _| id == 7 }.each do |id, body|
-      result = Kyber::Rails::Result.new(columns: COLUMNS, limit: 2)
-      expected = [6, 11].include?(id) ? "2" : "1"
-      assert_equal [{"id" => expected, "body" => "body #{expected}"}], result.apply(body)
-      assert_empty result.apply({"edits" => [["r", 0]], "n" => body.fetch("n") + 1,
-                                 "digest" => "0:0000000000000000:0000000000000000:0000000000000000"})
+      result = Kyber::Core::Result.new
+      expected = [ 6, 11 ].include?(id) ? "2" : "1"
+      assert_equal [ [ expected, "body #{expected}" ] ], result.apply(body).rows
+      assert_empty result.apply({ "edits" => [ [ "r", 0 ] ], "n" => body.fetch("n") + 1,
+                                 "digest" => "0:0000000000000000:0000000000000000:0000000000000000" }).rows
     end
   end
 
@@ -681,27 +803,27 @@ class PublicationTest < Minitest::Test
     assert_nil publication.accept(1, 7, whole("1").merge("continues" => true).to_json)
     assert_nil publication.accept(2, -2, '{"same":"1 8:2 9:3","continues":true}')
     records = publication.accept(3, 8, '{"warning":"ignored"}')
-    assert_equal [7, 8, 9, 8], records.map(&:first)
-    assert_equal [true, nil, true, nil], records.map { |_, body| body["continues"] }
+    assert_equal [ 7, 8, 9, 8 ], records.map(&:first)
+    assert_equal [ true, nil, true, nil ], records.map { |_, body| body["continues"] }
     assert_raises(FrozenError) { records.first.last.fetch("rows").first.last.replace("corrupt") }
     assert_raises(ProtocolError) { publication.accept(4, -2, '{"same":"1 8:3"}') }
   end
 
   def test_broken_references_and_framing
-    ["", "10", "10 8", "10 8:0", "10 0:1", "10 -1:1", "10 8:1;", "10 8:1;11 9:1", "10 8:1x",
-     "11 8:1", "12 8:1", "13 8:1", "10 8:9223372036854775808"].each do |same|
+    [ "", "10", "10 8", "10 8:0", "10 0:1", "10 -1:1", "10 8:1;", "10 8:1;11 9:1", "10 8:1x",
+     "11 8:1", "12 8:1", "13 8:1", "10 8:9223372036854775808" ].each do |same|
       publication = Publication.new
       publication.accept(10, 7, whole("1").merge("continues" => true).to_json)
       publication.accept(11, 7, '{"warning":"ignored","continues":true}')
-      assert_raises(ProtocolError, same) { publication.accept(12, -2, {"same" => same}.to_json) }
+      assert_raises(ProtocolError, same) { publication.accept(12, -2, { "same" => same }.to_json) }
     end
     publication = Publication.new
     publication.accept(10, 7, whole("1").merge("continues" => true).to_json)
     publication.accept(11, -2, '{"same":"10 8:1","continues":true}')
     assert_raises(ProtocolError) { publication.accept(12, -2, '{"same":"11 9:1"}') }
-    [[-1, '{}'], [0, '{}'], [7, '[]'], [7, '{'], [7, '{"same":"1 2:3"}'],
-     [7, '{"edits":[],"continues":1}'], [7, '{"edits":[],"n":1,"\\u006e":2}'],
-     [-2, '{"same":null}']].each do |sub, raw|
+    [ [ -1, "{}" ], [ 0, "{}" ], [ 7, "[]" ], [ 7, "{" ], [ 7, '{"same":"1 2:3"}' ],
+     [ 7, '{"edits":[],"continues":1}' ], [ 7, '{"edits":[],"n":1,"\\u006e":2}' ],
+     [ -2, '{"same":null}' ] ].each do |sub, raw|
       assert_raises(ProtocolError) { Publication.new.accept(10, sub, raw) }
     end
   end
@@ -715,8 +837,15 @@ class PublicationTest < Minitest::Test
     now = 6.0
     assert_raises(ProtocolError) { publication.check_deadline! }
     publication = Publication.new
-    raw = {"warning" => "x" * (1 << 19), "continues" => true}.to_json
+    raw = { "warning" => "x" * (1 << 19), "continues" => true }.to_json
     31.times { |i| assert_nil publication.accept(i + 1, 7, raw) }
     assert_raises(ProtocolError) { publication.accept(32, 7, raw) }
+  end
+
+  def test_complete_record_does_not_use_partial_storage_budget
+    publication = Publication.new(bytes: 32)
+    body = whole("1")
+    assert_equal [ [ 7, body ] ], publication.accept(1, 7, body.to_json)
+    assert_raises(ProtocolError) { publication.accept(2, 7, body.merge("continues" => true).to_json) }
   end
 end

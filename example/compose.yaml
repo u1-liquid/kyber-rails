@@ -9,7 +9,7 @@ services:
     volumes:
       - data:/var/lib/postgresql
     healthcheck:
-      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U postgres -d chat && psql -U postgres -d chat -Atc 'SELECT kyber.version() FROM rooms LIMIT 1' | grep -Fx 0.1.1"]
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U postgres -d chat && psql -U postgres -d chat -Atc 'SELECT 1 FROM rooms LIMIT 1' | grep -Fx 1"]
       interval: 2s
       timeout: 5s
       retries: 30

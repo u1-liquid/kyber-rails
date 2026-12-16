@@ -9,3 +9,5 @@ gem "minitest-mock", "~> 5.27"
 gem "rake"
 gem "puma"
 gem "websocket-driver"
+
+gem "rubocop-rails-omakase", "~> 1.1.0", group: :development, require: false

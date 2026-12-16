@@ -8,8 +8,9 @@ class ScriptedPG
   end
 
   attr_reader :socket_io, :commands, :reads, :starts, :stops, :after_values, :owners, :progress
-  attr_accessor :pause_start, :version, :lease, :fail_stop, :draining
+  attr_accessor :pause_start, :session, :lease, :fail_stop, :draining
   attr_reader :finished
+  attr_accessor :epoch
 
   def initialize
     @socket_io, @writer = IO.pipe
@@ -20,11 +21,14 @@ class ScriptedPG
     @commands, @owners, @after_values = [], [], []
     @reads, @starts, @stops, @events = Queue.new, Queue.new, Queue.new, Queue.new
     @notices = []
-    @version = "0.1.1"
+    @session = { "db" => "test", "login" => "reader", "path" => "public", "zone" => "UTC", "style" => "ISO, MDY" }
     @lease = 4
+    @epoch = 81
     @id = 6
   end
 
+  def host = "test"
+  def port = 5432
   def connect_poll = PG::PGRES_POLLING_OK
   def setnonblocking(value) = value
   def flush = true
@@ -51,10 +55,12 @@ class ScriptedPG
     raise "overlap" if @active
     @active = @busy = true
     @owners << Thread.current
-    @commands << [sql, binds]
+    @commands << [ sql, binds ]
     case sql
-    when /pg_extension/
-      reply([{"extversion" => @version, "version" => @version}])
+    when /current_database\(\)/
+      reply([ session ])
+    when /pg_has_role/
+      reply([ { "rolname" => "reader" } ])
     when /LISTEN/
       reply([])
     when /kyber\.subscribe\(/
@@ -65,7 +71,7 @@ class ScriptedPG
     when /kyber\.unsubscribe\(/
       @stops << binds.first
       raise PG::Error if fail_stop
-      reply([{"unsubscribe" => ""}])
+      reply([ { "unsubscribe" => "" } ])
     when /kyber\.next\(/
       @after_values << binds[1]
       @reads << binds
@@ -77,11 +83,11 @@ class ScriptedPG
   end
 
   def registered(id)
-    reply([{"id" => id.to_s, "epoch" => "81", "lease" => lease.to_s}])
+    reply([ { "id" => id.to_s, "epoch" => epoch.to_s, "lease" => lease.to_s } ])
   end
 
   def notify(key)
-    signal({relname: "kyber_rails_acl_v1", extra: key})
+    signal({ relname: "kyber_rails_acl_v1", extra: key })
   end
 
   def reply(rows = [])

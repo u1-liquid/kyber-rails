@@ -1,25 +1,57 @@
 # kyber-rails
 
-Stream a bounded, ordered Active Record query to its Action Cable subscriber. Kyber supplies both the initial result and later committed states. There is no Rails snapshot query, model broadcast, per-message authorization query or polling of the relation. Intermediate commits can coalesce; this is a live view, not an event log.
+Subscribe to PostgreSQL query results from Ruby, Active Record or Action Cable. Kyber produces the initial snapshot and subsequent committed states. Writes made outside Rails work too. This is a live view, **not a commit log**: intermediate states may coalesce. There is no separate Rails snapshot query, polling of the relation or model broadcast.
 
-Try the [Rails chat example](example/README.md) with Docker Compose and watch SQL edits appear in two browsers.
+## Install
 
-## Install and configure
-
-Use the unpacked source locally in your Gemfile:
+Use a local checkout or unpacked gem. Ruby alone needs pg and json; avoid Bundler's default Rails entry point in standalone applications:
 
 ```ruby
-gem "kyber-rails", path: "../kyber-rails-0.1.0", require: "kyber-rails"
-gem "json", "~> 2.21" # Rails 8.1.1 JSON API
+gem "kyber-rails", path: "../kyber-rails", require: "kyber"
 ```
 
-Run `bundle install`. The tested combination is Ruby 4.0.9, Rails 8.1.1, pg 1.6.3 and PostgreSQL 18.7 on Linux. Rails internals are version-sensitive. Build and install [Kyber v0.1.1](https://github.com/reylosql/kyber/tree/9d96e6d2ef909a47b82af513620fa5b323dd2905) against the matching server, not a moving branch. Set `wal_level=logical`, provision replication slots and workers, bound and monitor retained WAL, then have the administrator run `CREATE EXTENSION kyber` in the application database. Both extension and runtime versions must be 0.1.1.
+For Rails, use `require: "kyber-rails"` instead and include Rails 8.1.1 in the application. The [chat example](example/README.md) pins actioncable, activerecord and railties separately. Run `bundle install`. The local reference environment is Ruby 4.0.9, pg 1.6.3, json 2.21.2 and PostgreSQL 18.7 on Linux. The adapter depends on Rails internals.
 
-Use one direct PostgreSQL primary, default writing pool, explicit host, database and username, fixed login, UTF8, UTC, ISO/MDY and `schema_search_path: public`. No session overrides, transaction pooling, replica, sharding or request-specific roles. Lock down schema creation and Kyber functions. Use a non-superuser without BYPASSRLS, with SELECT only on necessary columns and access to Kyber version, subscribe, next and unsubscribe. See `test/support/database.rb` in the source for concrete grants, fixture tables and triggers. The gem does not install them. Protect database and Cable logs; SQL, identifiers and messages can be sensitive.
+Install Kyber built for your PostgreSQL server. We tested [Kyber v0.1.1](https://github.com/reylosql/kyber/tree/9d96e6d2ef909a47b82af513620fa5b323dd2905). The gem uses the SQL functions and validates their responses rather than checking a version string. Other builds are untested. Enable `wal_level=logical`, provision workers and replication slots, bound and monitor retained WAL and have the administrator run `CREATE EXTENSION kyber` in each database.
 
-## Subscribe
+Use a direct, writable primary with UTF8, UTC and ISO, MDY. Configure one explicit host, port (default 5432), database and login per connection. No transaction pooler, host list or service indirection. Restrict schema creation and function execution. Grant a non-owner login without superuser or BYPASSRLS only the required SELECT, schema USAGE and EXECUTE on `kyber.subscribe`, `kyber.next` and `kyber.unsubscribe`. See `test/support/database.rb` for grants and triggers. The gem installs neither. Protect logs; SQL, identifiers and errors can contain sensitive data.
 
-Authenticate the connection independently. This example assumes a user owns rooms, each room has many messages, and `RoomAccess` implements the contract below. The complete running example is in `test/support/app.rb`; its random session mapping is for tests only.
+## Ruby
+
+```ruby
+require "kyber"
+client = Kyber::Client.new(connection: {host: "/run/postgresql", dbname: "games", user: "viewer"})
+events = Queue.new
+sql = <<~SQL
+  SELECT player, sum(points)::int AS total FROM scores
+  WHERE points >= $1::int GROUP BY player ORDER BY total DESC, player LIMIT 2
+SQL
+watch = client.subscribe(sql, params: ["0"], settings: {"search_path" => "public"}) { |event| events << event }
+begin
+  p events.pop(timeout: 20)
+ensure
+  watch.stop
+  client.close
+end
+```
+
+The block runs asynchronously; keep it short and thread-safe. Stop a handle repeatedly if needed. `close` stops that client's watches and prevents new ones. Use numbered parameters and flat text values (`nil` binds SQL NULL), not interpolation. `role:` names a role the login may SET ROLE to; it is bound to the subscription, not switched on the reader connection. Configure an explicit accessible search path of simple lowercase schema names. The adapter rejects missing schemas rather than silently resolving to another table. Set it explicitly if your login has PostgreSQL's default `"$user", public` path. Startup `-c name=value` and `--name=value` settings are forwarded before explicit overrides. Use string values; role, session authorization, encodings, worker and other reserved settings are not override channels.
+
+## Active Record and Cable
+
+```ruby
+require "kyber-rails"
+scope = Score.select("player, sum(points)::int AS total").group(:player).order("total DESC, player").limit(2)
+watch = Kyber.subscribe(scope) { |event| p event }
+# Later, on teardown:
+watch.stop
+```
+
+The relation's SQL, including all predicates, is compiled in its writing pool, even when loaded. No ID, ORDER BY or LIMIT is injected. Use deterministic ordering when order matters. Kyber decides SQL eligibility. Join, aggregate, CTE and window queries can be live. A volatile clock such as `now()`, writes and temporary or foreign tables can be refused. Server memory and result limits still apply.
+
+Rails can execute a separate ID lookup when eager loading a collection with LIMIT or OFFSET, even during `to_sql`. Such relations are rejected before compilation, including cached SQL. Use a single-statement join with an explicit projection instead. Ordinary limited joins and loaded single-statement relations are supported.
+
+Subscribe outside transactions. Configure `schema_search_path` explicitly. Use a dedicated pool per stable identity; arbitrary request session state is not inherited. Pass tenant settings such as `settings: {"app.tenant" => "east"}` explicitly and configure matching connection variables. The adapter compares declared settings and role against the actual caller; it cannot detect arbitrary undeclared `SET` commands. Do not depend on undeclared custom GUCs, temporary objects, role changes or session-local overrides. Fail closed in database policies if tenant context is missing. Drain watches before schema, grants or policy changes.
 
 ```ruby
 class MessagesChannel < ApplicationCable::Channel
@@ -28,59 +60,63 @@ class MessagesChannel < ApplicationCable::Channel
   private
 
   def subscribed
-    id = params[:room_id].to_s
-    return reject unless /\A[1-9][0-9]{0,18}\z/.match?(id) && id.to_i <= 9_223_372_036_854_775_807
-    return reject if ApplicationRecord.with_connection(&:transaction_open?)
-
-    ApplicationRecord.uncached do
-      user = User.find(connection.current_user.id)
-      room = user.rooms.find(id)
-      stream_from_query room.messages.select(:id, :body, :created_at)
-                            .order(created_at: :desc, id: :desc).limit(50),
-                        policy: RoomAccess, context: {user_id: user.id, room_id: room.id}
-    end
-  rescue ActiveRecord::RecordNotFound
+    user = connection.current_user
+    room = user.rooms.find(params.fetch(:room_id))
+    stream_from_query room.messages.select(:id, :body, :created_at)
+                          .order(created_at: :desc, id: :desc).limit(50),
+                      stream: "messages", policy: RoomAccess,
+                      context: {user_id: user.id, room_id: room.id}
+  rescue ActiveRecord::RecordNotFound, KeyError
     reject
   end
 end
 ```
 
-Call once during subscription. Never accept SQL, policy, identity, filter structure, ordering or projection from the client. Only use an unloaded relation on one ordinary logged public table, without inheritance, partitions, RLS or rules. Require integer equality predicates joined by AND, explicit unique symbol columns including integer primary key `id`, simple selected-column ordering ending in `id`, and limit 1–50. Supported fields: int4, int8, text, varchar and timestamp with or without time zone. No joins, offsets, expressions, aliases or raw SQL. Unsupported shapes can be rejected locally or fail at Kyber. Drain before schema or policy changes.
+Authenticate the connection independently. Declare streams during subscription with distinct server-chosen names (default `default`). They start after confirmation. **Omitting both authorization options makes a stream public.** Use that only for intentionally public results. Explicit nil, missing halves or unknown options reject setup. Never accept SQL, settings, role, policy, principal, ordering or projection from the browser. Scope data from trusted server-side associations.
 
-### Active authorization is mandatory
+For protected streams:
 
-* `RoomAccess.keys(user_id:, room_id:)` returns the lowercase SHA-256 hex digests of UTF-8 `user:<decimal id>` and `room:<decimal id>`. Use immutable scalar context with symbol keys, not model instances. Cover every dependency of the decision.
-* `RoomAccess.ready?` must verify the installed signal function and enabled triggers, including arguments, event coverage and primary execution. `RoomAccess.call(user_id:, room_id:)` must reload the principal and check current room membership on the writing connection, uncached, outside a transaction. Only literal `true` grants. Use bounded statements and pool waits. Never depend on thread-local request state.
-* Every writer must emit transactional `pg_notify('kyber_rails_acl_v1', key)` via AFTER triggers for old and new affected keys on insert/update/delete, including cascades. Send `*` on truncate. Match the Ruby encoding exactly. Include join tables, session revocation or other authorization inputs if applicable. Missing signals, disabled triggers and stale reads invalidate the guarantee. Do not use this model for time-based permissions without reliable invalidation.
+* `RoomAccess.keys(user_id:, room_id:)` returns a nonempty array of lowercase SHA-256 hex digests, e.g. of UTF-8 `user:<decimal id>` and `room:<decimal id>`. Cover every authorization dependency. Pass immutable scalar context with symbol keys, not models.
+* `ready?` checks signal functions and enabled triggers, arguments, event coverage and primary execution. `call(**context)` reloads the principal and current membership uncached on the captured writing scope. Both must query through models using the subscribed model's pool: selecting a role and shard does not redirect unrelated `ActiveRecord::Base` models. Only literal `true` from both grants access. Bound statements and pool waits. Do not depend on request thread state.
+* Every writer needs transactional AFTER triggers calling `pg_notify('kyber_rails_acl_v1', key)` for old and new affected keys on insert/update/delete including cascades, and `*` on truncate. Include join tables and session revocation when applicable. Missing signals, stale reads or disabled triggers invalidate the guarantee. Time-based expiry needs its own reliable invalidation.
 
-Initial denial rejects before registration. After confirmation the reader LISTENs, checks again, and fences matching attempts when it processes invalidations. A fresh allow re-registers with a new baseline and continuous Cable revisions; denial or failed checks stop delivery. This is **not** a database-commit cutoff: propagation takes time and previously claimed or buffered frames cannot be recalled. No data handoff may be newly claimed under the old generation after the local fence.
+Initial denial rejects. After LISTEN commits, authorization runs again before registration. A matching signal fences pending data, retires the registration and requires fresh permission and a verified whole. Denial ends the watch. This is not a database-commit cutoff: propagation takes time and claimed frames cannot be recalled. Connection loss requires fresh checks. No authorization query runs for each ordinary data change.
 
-## Consumer contract
+## Migration from ID maps
 
-Subscribe with `{channel: "MessagesChannel", room_id: "11", nonce: crypto.randomUUID()}`. The nonce distinguishes attempts and grants nothing. After confirmation, example message payloads for a two-row window are:
+Upgrade server and consumers together. Replace `remove`, `upsert` and `order` maps with ordered column descriptors and positional rows. Key state by subscription attempt **and** stream. Subscribe with a fresh nonce, e.g. `{channel: "MessagesChannel", room_id: "11", nonce: crypto.randomUUID()}`. It distinguishes attempts, not permissions.
 
 ```json
-{"type":"snapshot","rev":0,"rows":[{"id":"2","body":"B","created_at":null},{"id":"1","body":"A","created_at":null}]}
-{"type":"delta","rev":1,"remove":["1"],"upsert":[{"id":"3","body":"C","created_at":null}],"order":["3","2"]}
+{"stream":"messages","type":"snapshot","rev":0,"cols":[["id",20],["body",25],["created_at",1114]],"rows":[["2","B",null],["1","A",null]]}
+{"stream":"messages","type":"delta","rev":1,"edits":[["r",1],["a",0,["3","C",null]]]}
 ```
 
-Fields are PostgreSQL text or JSON null, not Rails-serialized objects. Check the exact projection (`id`, `body`, `created_at` here) on every row. Replace the view on revision zero, even when empty. For each consecutive delta, copy the ID map, delete known removals, set complete upserts, then render `order.map(id => next.get(id))` atomically. Require unique non-null string IDs, disjoint changes and exact map/order membership. Check the reconstructed view against the query limit (50 here), not just the upserts. A move can change only order. Removal means leaving the window, not necessarily deletion. An independent SQL insert can evict a row; deleting the new row can bring it back. Unchanged results consume no revision.
-
-Ignore stale attempts. On reset (`{"type":"reset"}`), duplicate, gap, invalid patch or delta before snapshot, clear the view, unsubscribe and retry with a fresh nonce. Schedule at most two retries per incident (250 ms then 1 s); clear the budget on a healthy snapshot. On disconnect invalidate state and let Cable resubscribe. Stop on rejection, `{"type":"error","code":"unavailable"}`, exhausted budget or explicit stop; cancel pending retries. See `test/support/cable_client.rb` for the reducer and returned delays; the application schedules them.
+1. Ignore stale identifiers. Expect revision zero first, then consecutive revisions per stream. A snapshot at any expected revision replaces columns and rows, even when empty. Validate the application's projection and row widths. Duplicate labels and rows are significant.
+2. Apply edits to a copy in sequence, then publish atomically. Zero-based `r` removes at the index, `a` inserts a complete row at the index, `m` removes at the first index then inserts at the second. Reject invalid bounds. A removal need not mean deletion. A skipped base can produce a replacement snapshot; unchanged results consume no revision.
+3. Cable cells are PostgreSQL text or null. Ruby events omit `stream`, decode common numeric, boolean, date and timestamp OIDs after digest verification, and preserve unknown text with its OID. Ruby failures can carry `code` and `error`; Cable redacts details.
+4. On `reset`, gaps, duplicates or invalid patches clear state, unsubscribe and retry with a fresh nonce (250 ms, then 1 s; reset budget on a healthy snapshot). An emitted reset ends the server attempt. On disconnect discard the old view. Stop on rejection, terminal `error`, exhausted retries or explicit stop. Cancel timers. See `test/support/cable_client.rb` and `example/public/window.js`.
 
 ## Operations and tests
 
-Each active process shares one dedicated PG connection and I/O thread, two policy workers and two send workers, separate from Rails checkouts. Each watch still costs a Kyber subscription and local state. The admission ceiling is 64, not a throughput promise; the integration test exercises 12 simultaneous watches. Reads can wait 1 s. Operations and jobs have 5 s budgets. The first snapshot has 15 s from admission through handoff. Each invalidation requires a fresh verified whole within 15 s; repeated signals cannot extend a pending deadline. An unchanged rebase emits nothing.
+The Ruby core shares one dedicated PG session and one I/O thread per compatible target group. Two workers check access and two deliver updates. Each watch has its own registration, result and delivery state. While a send is in progress, newer results replace the pending result. The Rails adapter compiles relations, runs checks in the owning pool and transmits through Action Cable.
 
-Results and gem messages are limited to 1 MiB each. Use the default Rails JSON coder: the bound includes escaping and the entire identifier envelope. Keep identifiers short. Overflow stops only that watch; if even the generic error cannot fit, it is not sent. This does not limit Rails' own protocol messages. Partial publications have a 16 MiB/5 s budget. Uncooperative application callbacks can stall workers and shutdown. Shared reader loss affects all local watches; uncertain cleanup logs a fixed warning and may leave subscriptions until lease expiry (about 60 s in tests). Stop admission and call `Kyber::Rails::Registry.shutdown` before fork and during graceful shutdown. Start watches only in children. Normal exit also attempts cleanup.
+Client `limits:` accepts positive `publication_bytes` (16 MiB of unfinished records awaiting continuation), `publication_timeout` (5 seconds to assemble a publication), `operation_timeout` (5 seconds) and `first_timeout` (15 seconds for initial delivery or rebase). Size queries and subscription counts for the memory and transport capacity of your application.
 
-From the source archive as a non-root user, put PG18 `initdb` and `pg_ctl` on PATH with the pinned extension installed. Use a short writable private TMPDIR for Unix sockets. Tests create a disposable socket-only database and loopback Puma listeners; allow time for the lost-session lease test.
+Stop admission and call `Kyber::Rails::Registry.shutdown` before fork and graceful exit. Start watches only in children. Uncooperative callbacks can stall shutdown. Uncertain cleanup emits a redacted warning.
+
+If the outcome of registration or removal is unknown after connection loss, the reader abandons that channel rather than renewing possible orphans. Active siblings receive a terminal reset; retry on a new attempt with fresh authorization. The abandoned registrations can remain visible until lease expiry.
+
+Run as a non-root user with the pinned extension installed, PG18 binaries on PATH and a short private TMPDIR. The suite creates disposable socket-only clusters and loopback listeners. Allow time for real lease expiry.
+
+From the repository root, run the same checks as CI. The test job runs RuboCop with the Rails Omakase rules before the tests.
 
 ```sh
 bundle install
+bundle exec rubocop
 RAILS_ENV=test bundle exec rake test
-RAILS_ENV=test bundle exec ruby -Ilib:test test/e2e_test.rb
 bundle exec gem build kyber-rails.gemspec
 ```
 
-MIT; see LICENSE.txt.
+Check the built gem outside Bundler with two clean gem homes. Install the gem and its runtime dependencies in the first, then run `ruby test/support/installed.rb core`. In the second, install the gem and Rails with Active Record and Action Cable, then run `ruby test/support/installed.rb rails`. Set `GEM_HOME` and `GEM_PATH` for each run; do not add the checkout to the load path.
+
+MIT; see LICENSE.txt. Test vectors in `test/conformance` retain their upstream license.

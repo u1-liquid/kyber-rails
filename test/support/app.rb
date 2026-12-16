@@ -18,7 +18,7 @@ class App < Rails::Application
     Database.prepare!
     config.root = Database.directory
     initialize!
-    ActionCable.server.config.cable = {"adapter" => "async"}
+    ActionCable.server.config.cable = { "adapter" => "async" }
     ActionCable.server.config.connection_class = -> { CableConnection }
     routes.draw { mount ActionCable.server => "/cable" }
     params = Database.params("kyber_reader")
@@ -51,7 +51,7 @@ module RoomAccess
   extend self
 
   def keys(user_id:, room_id:)
-    ["user:#{user_id}", "room:#{room_id}"].map { |s| Digest::SHA256.hexdigest(s).freeze }.freeze
+    [ "user:#{user_id}", "room:#{room_id}" ].map { |s| Digest::SHA256.hexdigest(s).freeze }.freeze
   end
 
   def ready?
@@ -66,8 +66,8 @@ module RoomAccess
         ORDER BY 1,2
       SQL
       definitions == %w[rooms users].flat_map do |table|
-        [[table, "acl_all", 32, "", Database::FUNCTION],
-         [table, "acl_row", 29, "#{table.chop}:\0".unpack1("H*"), Database::FUNCTION]]
+        [ [ table, "acl_all", 32, "", Database::FUNCTION ],
+         [ table, "acl_row", 29, "#{table.chop}:\0".unpack1("H*"), Database::FUNCTION ] ]
       end
     end
   end
@@ -96,7 +96,7 @@ end
 
 class CableConnection < ActionCable::Connection::Base
   identified_by :current_user
-  SESSIONS = {1 => SecureRandom.hex, 2 => SecureRandom.hex}.freeze
+  SESSIONS = { 1 => SecureRandom.hex, 2 => SecureRandom.hex }.freeze
 
   def connect
     id = SESSIONS.key(request.cookies["session"])
@@ -122,7 +122,7 @@ class MessagesChannel < ActionCable::Channel::Base
       room = user.rooms.find(id)
       stream_from_query room.messages.select(:id, :body, :created_at)
                             .order(created_at: :desc, id: :desc).limit(50),
-                        policy: RoomAccess, context: {user_id: user.id, room_id: room.id}
+                        policy: RoomAccess, context: { user_id: user.id, room_id: room.id }
     end
   rescue ActiveRecord::RecordNotFound
     reject
@@ -137,18 +137,18 @@ if $PROGRAM_NAME == __FILE__
     parent = registry.current
     pid = fork do
       at_exit do
-        raise "exit did not release reader" unless registry.size.zero? && !registry.current.instance_variable_get(:@reader)
+        raise "exit did not release reader" unless registry.size.zero? && !registry.current.instance_variable_get(:@readers).values.first
         ActiveRecord::Base.connection_handler.clear_all_connections!
       end
       raise "inherited registry" if registry.current.equal?(parent)
       App.boot!
       query = Kyber::Rails::Query.compile(Message.where(room_id: 11).select(:id).order(id: :desc).limit(1))
       frames = Queue.new
-      context = {user_id: 1, room_id: 11}
+      context = { user_id: 1, room_id: 11 }
       registry.start(query, policy: RoomAccess, context: context, keys: RoomAccess.keys(**context), alive: -> { true }) do |frame|
         frames << frame
       end
-      raise "missing child snapshot" unless frames.pop(timeout: 15)&.fetch("rows") == [{"id" => "50"}]
+      raise "missing child snapshot" unless frames.pop(timeout: 15)&.fetch("rows") == [ [ "50" ] ]
       raise "inactive child" unless registry.size == 1
       exit 0
     end
@@ -162,9 +162,9 @@ if $PROGRAM_NAME == __FILE__
   thread = server.run
   begin
     STDOUT.sync = true
-    puts JSON.generate([server.connected_ports.first, CableConnection::SESSIONS.fetch(1)])
+    puts JSON.generate([ server.connected_ports.first, CableConnection::SESSIONS.fetch(1) ])
     while STDIN.gets
-      reader = Kyber::Rails::Registry.current.instance_variable_get(:@reader)
+      reader = Kyber::Rails::Registry.current.instance_variable_get(:@readers).values.first
       raise "peer reader did not retire" if reader && !reader.thread.join(8)
       puts Kyber::Rails::Registry.size
     end
