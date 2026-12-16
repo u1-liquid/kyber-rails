@@ -9,3 +9,8 @@ AllCops:
   TargetRubyVersion: 3.3
   Exclude:
     - ".kyber/**/*"
+    - "build/**/*"
+    - "pkg/**/*"
+    - "example/node_modules/**/*"
+    - "example/tmp/**/*"
+    - "example/vendor/bundle/**/*"
