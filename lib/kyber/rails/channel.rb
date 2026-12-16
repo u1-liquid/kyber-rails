@@ -51,6 +51,7 @@ module Kyber
           @kyber_handles = []
           pending.each do |stream, (query, options)|
             handle = Registry.start(query, **options) do |frame, &claim|
+              frame = Reader::ERROR if frame["type"] == "error"
               write_kyber(frame.merge("stream" => stream), &claim)
             end
             raise InvalidQuery unless handle

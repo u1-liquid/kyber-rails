@@ -6,7 +6,19 @@ module Kyber
     class Reader
       ERROR = {"type" => "error", "code" => "unavailable"}.freeze
       RESET = {"type" => "reset"}.freeze
-      VERSION = "SELECT extversion, kyber.version() AS version FROM pg_extension WHERE extname='kyber'"
+      VERSION = <<~SQL.freeze
+        SELECT extversion, kyber.version() AS version, current_database() AS db, current_user AS login,
+               current_setting('search_path') AS path, current_setting('TimeZone') AS zone,
+               current_setting('DateStyle') AS style FROM pg_catalog.pg_extension WHERE extname='kyber'
+          AND current_user=session_user AND NOT pg_is_in_recovery() AND NOT current_setting('transaction_read_only')::boolean
+          AND current_setting('server_encoding')='UTF8' AND current_setting('client_encoding')='UTF8'
+      SQL
+      ACCESS = <<~SQL.freeze
+        SELECT r.rolname FROM pg_catalog.pg_roles r WHERE r.rolname=coalesce($1,current_user)
+          AND pg_catalog.pg_has_role(current_user,r.oid,'SET') AND NOT EXISTS (
+            SELECT FROM pg_catalog.unnest($2::text[]) s WHERE NOT EXISTS (
+              SELECT FROM pg_catalog.pg_namespace n WHERE n.nspname=s AND pg_catalog.has_schema_privilege(r.oid,n.oid,'USAGE')))
+      SQL
       SUBSCRIBE = <<~SQL.freeze
         SELECT id, epoch, lease FROM kyber.subscribe($1::bigint, $2::text, $3::text[],
           $4::text[], pg_catalog.quote_ident($5::text)::regrole)
@@ -16,14 +28,15 @@ module Kyber
       class Deadline < StandardError; end
       class Unavailable < StandardError; end
 
-      def initialize(params, connector, clock, predecessor = nil)
+      def initialize(params, connector, clock, predecessor = nil, limits = Client::DEFAULTS)
+        @limits = limits
         @params, @connector, @clock, @predecessor = params, connector, clock, predecessor
         @gate = Mutex.new
         @read, @write = IO.pipe
         @checks, @sends = Queue.new, Queue.new
         @attempts, @workers, @retired = [], [], []
         @index, @registered = {}, {}
-        @publication = Publication.new(clock: clock)
+        @publication = Publication.new(clock: clock, bytes: limits[:publication_bytes], timeout: limits[:publication_timeout])
         @channel = SecureRandom.random_number((1 << 63) - 1) + 1
         @after = 0
       end
@@ -46,6 +59,9 @@ module Kyber
         connect
         version = command(VERSION).first
         raise Unavailable unless version && version.values_at("extversion", "version") == %w[0.1.1 0.1.1]
+        raise Unavailable unless version.values_at("db", "login") == @params.values_at(:dbname, :user) &&
+          @pg.host == @params[:host] && @pg.port.to_s == @params[:port]
+        @defaults = {"search_path" => version["path"], "TimeZone" => version["zone"], "DateStyle" => version["style"]}
         command("LISTEN kyber_rails_acl_v1")
         @listening = true
         loop do
@@ -97,7 +113,7 @@ module Kyber
       end
 
       def connect
-        deadline = now + 5
+        deadline = now + @limits[:operation_timeout]
         @pg = @connector.call(@params)
         loop do
           case @pg.connect_poll
@@ -125,26 +141,36 @@ module Kyber
       end
 
       def command(sql, binds = [])
-        deadline = now + 5
+        deadline = now + @limits[:operation_timeout]
         @usable = false
         @pg.send_query_params(sql, binds)
         wait_io(deadline, writing: true) until @pg.flush
-        rows = nil
+        rows = failure = nil
         loop do
           wait_io(deadline) while @pg.is_busy
           result = @pg.get_result
           break unless result
           begin
-            result.check
+            begin
+              result.check
+            rescue PG::ServerError => error
+              failure = [error.result.error_field(PG::PG_DIAG_SQLSTATE), error.message]
+              next
+            end
             raise ProtocolError if rows
             rows = result.to_a
           ensure
             result.clear
           end
         end
-        raise ProtocolError unless rows
+        raise ProtocolError unless rows || failure
         @usable = true
         drain
+        if failure
+          raise Unavailable unless sql == SUBSCRIBE
+          @registration_pending = false
+          return failure
+        end
         rows
       end
 
@@ -200,8 +226,19 @@ module Kyber
       def subscribe(a, generation)
         return stop(a) unless a.live?
         return unless @gate.synchronize { a.active? && a.granted && a.generation == generation }
+        values = @defaults.merge(a.query.settings)
+        encoder = PG::TextEncoder::Array.new
+        names = values.fetch("search_path").split(",", -1).map(&:strip)
+        unless values["TimeZone"] == "UTC" && values["DateStyle"] == "ISO, MDY" && !names.empty? &&
+            names.all? { |s| /\A[a-z_][a-z0-9_]*\z/.match?(s) } &&
+            command(ACCESS, [a.query.role, encoder.encode(names)]).one?
+          return @gate.synchronize { a.terminate(ERROR) }
+        end
         @registration_pending = true
-        tuples = command(SUBSCRIBE, [@channel, a.query.sql, a.query.params, a.query.settings, a.query.role])
+        tuples = command(SUBSCRIBE, [@channel, a.query.sql, a.query.params, encoder.encode(values.flatten), a.query.role])
+        if tuples.first.is_a?(String)
+          return @gate.synchronize { a.terminate(ERROR.merge("code" => tuples.first, "error" => tuples.last)) }
+        end
         raise ProtocolError unless tuples.one?
         id, epoch, lease = tuples.first.values_at("id", "epoch", "lease").map { |value| Integer(value, 10) }
         raise ProtocolError unless id.positive? && !@registered.key?(id) && !@retired.include?(id)
@@ -212,9 +249,10 @@ module Kyber
         raise ProtocolError unless epoch.positive? && epoch == @epoch && lease.positive? && lease == @lease
         @gate.synchronize do
           a.id = id
-          a.result = Result.new(**a.query.limits)
+          a.result = Result.new(limit: @limits[:rows], bytes: @limits[:bytes])
           a.granted = false unless generation == a.generation
         end
+
       end
 
       def retire
@@ -285,7 +323,11 @@ module Kyber
           next if failed.key?(a) || body.key?("warning")
           next unless @gate.synchronize { a.active? && a.granted }
           begin
-            raise SizeError if body.key?("error") || JSON.generate(body).bytesize > Result::MAX_BYTES
+            if body.key?("error")
+              failed[a] = ERROR.merge(body.slice("code", "error"))
+              next
+            end
+            raise SizeError if JSON.generate(body).bytesize > @limits[:bytes]
             staged[a] = a.result.apply(body)
           rescue SizeError
             failed[a] = ERROR

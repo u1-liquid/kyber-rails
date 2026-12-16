@@ -1,3 +1,4 @@
+require_relative "kyber/settings"
 require_relative "kyber/rails/window"
 require_relative "kyber/rails/result"
 require_relative "kyber/rails/publication"
@@ -5,22 +6,36 @@ require_relative "kyber/rails/reader"
 require_relative "kyber/rails/registry"
 
 module Kyber
-  Subscription = Data.define(:connection_parameters, :sql, :params, :settings, :role, :limits, :pool)
+  Subscription = Data.define(:connection_parameters, :sql, :params, :settings, :role, :limits, :pool, :executor)
 
   class Client
+    DEFAULTS = {rows: 100_000, bytes: 1 << 20, watches: 64, publication_bytes: 16 << 20,
+                publication_timeout: 5, operation_timeout: 5, first_timeout: 15}.freeze
+
     def initialize(connection:, limits: {})
-      @connection = connection.transform_keys(&:to_sym).merge(application_name: "kyber-rails-reader")
+      source = connection.transform_keys(&:to_sym)
+      raise ArgumentError unless %i[host dbname user].all? { |key| source[key].is_a?(String) && !source[key].empty? }
+      raise ArgumentError if source[:host].include?(",") || source[:dbname].match?(/=|:\/\//) || source.key?(:service)
+      source[:port] = Integer(source.fetch(:port, 5432))
+      @startup = Settings.normalize(Settings.startup(source.delete(:options)))
+      @connection = source.merge(application_name: "kyber-rails-reader", options: "")
         .transform_values { |v| -v.to_s }.freeze
-      @limits = limits.dup.freeze
+      raise ArgumentError unless (limits.keys - DEFAULTS.keys).empty? && limits.all? do |key, value|
+        (value.is_a?(Integer) || (key.to_s.end_with?("timeout") && value.is_a?(Float) && value.finite?)) && value.positive?
+      end
+      @limits = DEFAULTS.merge(limits).freeze
       @handles = []
       @lock = Mutex.new
     end
 
-    def build(sql, params, settings, role, pool: nil)
+    def build(sql, params, settings, role, pool: nil, executor: nil)
+      raise ArgumentError unless sql.is_a?(String) && !sql.empty? && params.is_a?(Array)
+      raise ArgumentError unless role.nil? || (role.is_a?(String) && !role.empty? && !role.include?("\0"))
+      raise ArgumentError if params.any? { |v| v.is_a?(Array) || v.to_s.include?("\0") }
       encoder = PG::TextEncoder::Array.new
-      values = {"search_path" => "public", "TimeZone" => "UTC", "DateStyle" => "ISO, MDY"}.merge(settings)
-      Subscription.new(@connection, -sql, encoder.encode(params).freeze, encoder.encode(values.flatten).freeze,
-        role && -role, @limits, pool)
+      values = @startup.merge(Settings.normalize(settings))
+      Subscription.new(@connection, -sql, encoder.encode(params).freeze, values.freeze,
+        role && -role, @limits, pool, executor)
     end
 
     def subscribe(sql, params: [], settings: {}, role: nil, &block)
@@ -29,6 +44,7 @@ module Kyber
       @lock.synchronize do
         raise IOError, "closed" unless @handles
         handle = self.class.watch(query, &block)
+        @handles.reject!(&:stopped?)
         @handles << handle
         handle
       end

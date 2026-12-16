@@ -25,6 +25,8 @@ class ScriptedPG
     @id = 6
   end
 
+  def host = "test"
+  def port = 5432
   def connect_poll = PG::PGRES_POLLING_OK
   def setnonblocking(value) = value
   def flush = true
@@ -54,7 +56,9 @@ class ScriptedPG
     @commands << [sql, binds]
     case sql
     when /pg_extension/
-      reply([{"extversion" => @version, "version" => @version}])
+      reply([{"extversion" => @version, "version" => @version, "path" => "public", "zone" => "UTC", "style" => "ISO, MDY"}])
+    when /pg_has_role/
+      reply([{"rolname" => "reader"}])
     when /LISTEN/
       reply([])
     when /kyber\.subscribe\(/

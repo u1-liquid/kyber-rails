@@ -12,7 +12,8 @@ module Kyber
       end
       private_constant :UniqueObject
 
-      def initialize(clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+      def initialize(clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }, bytes: MAX_RAW, timeout: 5)
+        @max_bytes, @timeout = bytes, timeout
         @clock = clock
         clear
       end
@@ -24,11 +25,11 @@ module Kyber
       end
 
       def accept(seq, sub, body)
-        @deadline ||= @clock.call + 5
+        @deadline ||= @clock.call + @timeout
         check_deadline!
         raise ProtocolError unless seq.is_a?(Integer) && seq.between?(@last_seq + 1, MAX_ID)
         raise ProtocolError unless sub.is_a?(Integer) && (sub == -2 || sub.between?(1, MAX_ID))
-        raise ProtocolError unless body.is_a?(String) && (@bytes += body.bytesize) <= MAX_RAW
+        raise ProtocolError unless body.is_a?(String) && (@bytes += body.bytesize) <= @max_bytes
         data = JSON.parse(body, object_class: UniqueObject, allow_duplicate_key: false, freeze: true)
         raise ProtocolError unless data.is_a?(Hash) && [true, false].include?(data.fetch("continues", false))
 

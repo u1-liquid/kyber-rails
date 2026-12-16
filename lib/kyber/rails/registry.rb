@@ -23,31 +23,36 @@ module Kyber
 
       def initialize(connector: PG::Connection.method(:connect_start), clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
         @connector, @clock = connector, clock
+        @readers = {}
         @lock = Mutex.new
       end
 
       def start(query, policy:, context:, keys:, alive:, &emit)
         @lock.synchronize do
           return if @shutdown
+          @readers.delete_if { |_, r| !r.thread&.alive? }
+          return if @readers.values.sum(&:size) >= [64, query.limits[:watches]].min
+          key = [query.connection_parameters, query.pool, query.limits]
+          previous = @readers[key]
           loop do
-            @reader ||= Reader.new(query.connection_parameters, @connector, @clock)
-            handle = @reader.reserve(query, policy, context, keys, alive, emit)
+            reader = @readers[key] ||= Reader.new(query.connection_parameters, @connector, @clock, previous&.thread, query.limits)
+            handle = reader.reserve(query, policy, context, keys, alive, emit)
             return handle unless handle == :retiring
-            @reader = Reader.new(query.connection_parameters, @connector, @clock, @reader.thread)
+            previous = @readers.delete(key)
           end
         end
       end
 
-      def size = @lock.synchronize { @reader&.size || 0 }
+      def size = @lock.synchronize { @readers.values.sum(&:size) }
 
       def shutdown
-        reader = @lock.synchronize do
+        readers = @lock.synchronize do
           @shutdown = true
-          @reader
+          @readers.values
         end
-        reader&.shutdown
+        readers.each(&:shutdown)
         @lock.synchronize do
-          @reader = nil
+          @readers.clear
           @shutdown = false
         end
       end
@@ -63,8 +68,8 @@ module Kyber
           @query, @policy, @context, @keys, @alive, @emit = query, policy, context, keys, alive, emit
           @window = Window.new
           @generation = 0
-          @first_by = now + 15
-          @check_by = now + 5
+          @first_by = now + query.limits[:first_timeout]
+          @check_by = now + query.limits[:operation_timeout]
         end
 
         def active? = !stopped && !terminal
@@ -73,8 +78,8 @@ module Kyber
           @generation += 1
           @granted = false
           @rows = nil
-          @whole_by ||= now + 15
-          @check_by = now + 5
+          @whole_by ||= now + query.limits[:first_timeout]
+          @check_by = now + query.limits[:operation_timeout]
         end
 
         def terminate(frame)
@@ -102,6 +107,7 @@ module Kyber
         end
 
         def stop = @reader.stop(@attempt)
+        def stopped? = @attempt.stopped
       end
 
       attr_reader :thread
@@ -156,12 +162,9 @@ module Kyber
         attempt.release
       end
 
-      def execute(&block)
-        if defined?(::Rails.application) && ::Rails.application
-          ::Rails.application.executor.wrap(&block)
-        else
-          block.call
-        end
+      def execute(attempt, checking = false, &block)
+        executor = attempt.query.executor
+        executor ? executor.call(checking, &block) : block.call
       end
 
       def check(attempt)
@@ -172,7 +175,7 @@ module Kyber
         if generation && !attempt.policy
           allowed = true
         elsif generation
-          allowed = execute do
+          allowed = execute(attempt, true) do
             attempt.policy.ready?.equal?(true) && attempt.policy.call(**attempt.context).equal?(true)
           end
         end
@@ -200,7 +203,7 @@ module Kyber
       end
 
       def deliver(attempt)
-        execute do
+        execute(attempt) do
           live = attempt.live?
           rows, generation, candidate = @gate.synchronize do
             attempt.stopped = true unless live
@@ -210,7 +213,7 @@ module Kyber
             snapshot
           end
           frame = candidate.accept(rows) if rows
-          oversized = frame && JSON.generate(frame).bytesize > Result::MAX_BYTES
+          oversized = frame && JSON.generate(frame).bytesize > attempt.query.limits[:bytes]
           live = attempt.live?
           terminal = @gate.synchronize do
             attempt.stopped = true unless live
@@ -222,7 +225,7 @@ module Kyber
             unless attempt.terminal
               return unless frame && attempt.granted && generation == attempt.generation
             end
-            attempt.send_by = now + 5
+            attempt.send_by = now + attempt.query.limits[:operation_timeout]
             attempt.terminal
           end
           outcome = attempt.emit.call(terminal || frame) do
