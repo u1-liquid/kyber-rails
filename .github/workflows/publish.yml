@@ -1,0 +1,144 @@
+name: Publish gem
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_version:
+        description: Exact gemspec version
+        type: string
+        required: true
+      mode:
+        description: Verify an existing upload or publish once
+        type: choice
+        options: [verify, publish]
+        default: verify
+        required: true
+      original_sha256:
+        description: Original pre-upload SHA256 (required for verify only)
+        type: string
+
+concurrency:
+  group: kyber-rails-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_VERSION: ${{ inputs.expected_version }}
+  REGISTRY: https://rubygems.pkg.github.com/u1-liquid
+  PACKAGE: /users/u1-liquid/packages/rubygems/kyber-rails
+
+jobs:
+  check:
+    if: github.repository == 'u1-liquid/kyber-rails' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - name: Check dispatch and checkout
+        env:
+          MODE: ${{ inputs.mode }}
+          ORIGINAL_SHA256: ${{ inputs.original_sha256 }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          ruby .github/check_release.rb
+      - name: Require successful main push CI for this commit
+        if: inputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" |
+            jq -e '.workflow_runs[0] | .head_sha == env.GITHUB_SHA and .head_branch == "main" and .event == "push" and .conclusion == "success"'
+
+  publish:
+    needs: check
+    if: inputs.mode == 'publish' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - name: Reject an existing version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          packages=$(gh api --paginate --slurp '/users/u1-liquid/packages?package_type=rubygems&per_page=100' |
+            jq -er 'select(length > 0 and all(type == "array")) | add | select(all(.name | type == "string")) | any(.name == "kyber-rails") | tostring')
+          if [[ $packages == true ]]; then
+            gh api --paginate --slurp "$PACKAGE/versions?per_page=100" |
+              jq -e 'add | length > 0 and all((.name | type == "string") and .name != env.EXPECTED_VERSION)'
+          fi
+      - name: Record digest before upload
+        id: build
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          file="kyber-rails-$EXPECTED_VERSION.gem"
+          gem build kyber-rails.gemspec
+          sum=$(sha256sum "$file")
+          echo "$GITHUB_SHA $sum" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "digest=${sum%% *}" >> "$GITHUB_OUTPUT"
+      - name: Push once
+        env:
+          GEM_HOST_API_KEY: ${{ secrets.GITHUB_TOKEN }}
+        run: gem push --host "$REGISTRY" "kyber-rails-$EXPECTED_VERSION.gem"
+
+  verify:
+    needs: [check, publish]
+    if: >-
+      !cancelled() && needs.check.result == 'success' &&
+      ((inputs.mode == 'verify' && needs.publish.result == 'skipped') ||
+       (inputs.mode == 'publish' && needs.publish.result == 'success'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - name: Find the accessible package and download the exact version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --paginate --slurp '/users/u1-liquid/packages?package_type=rubygems&per_page=100' |
+            jq -er 'add | map(select(.name == "kyber-rails")) | select(length == 1) | .[0] |
+              select(.html_url and .visibility) | "\(.html_url) visibility: \(.visibility)"' |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --user "$GITHUB_ACTOR:$GH_TOKEN" \
+            "$REGISTRY/gems/kyber-rails-$EXPECTED_VERSION.gem" --output downloaded.gem
+      - name: Check original bytes and load outside Bundler
+        shell: bash
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest || inputs.original_sha256 }}
+        run: |
+          printf '%s  downloaded.gem\n' "$DIGEST" | sha256sum --check -
+          gem specification --local ./downloaded.gem name | grep -Fx -- '--- kyber-rails'
+          gem specification --local ./downloaded.gem version | grep -Fx "version: $EXPECTED_VERSION"
+          export GEM_HOME="$RUNNER_TEMP/core" GEM_PATH="$RUNNER_TEMP/core"
+          gem install --no-document pg:1.6.3 json:2.21.2
+          gem install --local --no-document ./downloaded.gem
+          gem list --local --exact kyber-rails | grep -Fx "kyber-rails ($EXPECTED_VERSION)"
+          ruby test/support/installed.rb core
+          echo "Verified kyber-rails $EXPECTED_VERSION SHA256 $DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
