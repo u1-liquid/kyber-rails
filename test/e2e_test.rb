@@ -5,11 +5,18 @@ require "puma"
 
 module CableProbe
   class << self
-    attr_accessor :events, :retired, :samples, :pause, :observer, :reads, :failure, :bodies
+    attr_accessor :events, :retired, :samples, :pause, :observer, :reads, :failure, :bodies, :loss, :ids
   end
 
   module Dispatch
     def send_query_params(sql, params, ...)
+      if CableProbe.ids
+        @registration = sql == Kyber::Rails::Reader::SUBSCRIBE
+        if sql == Kyber::Rails::Reader::UNSUBSCRIBE && CableProbe.loss == :before_stop
+          CableProbe.loss = nil
+          raise PG::UnableToSend
+        end
+      end
       result = super
       if CableProbe.events
         case sql
@@ -17,6 +24,21 @@ module CableProbe
         when Kyber::Rails::Reader::NEXT_PAGE then CableProbe.events << [:read]
         when Kyber::Rails::Reader::SUBSCRIBE then CableProbe.events << [:subscribe, params.first]
         when Kyber::Rails::Reader::UNSUBSCRIBE then CableProbe.events << [:unsubscribe, params.first]
+        end
+      end
+      result
+    end
+  end
+
+  module LostReply
+    def get_result
+      result = super
+      if CableProbe.ids && @registration && result
+        CableProbe.ids << result.getvalue(0, 0)
+        if CableProbe.loss == :after_start
+          CableProbe.loss = nil
+          result.clear
+          raise PG::ConnectionBad
         end
       end
       result
@@ -92,6 +114,7 @@ end
 
 MessagesChannel.before_unsubscribe { CableProbe.events&.push([:callback]) }
 PG::Connection.prepend(CableProbe::Dispatch)
+PG::Connection.prepend(CableProbe::LostReply)
 Kyber::Rails::Reader.prepend(CableProbe::Reader)
 Kyber::Rails::Registry.prepend(CableProbe::Admission)
 RoomAccess.singleton_class.prepend(CableProbe::Policy)
@@ -296,17 +319,65 @@ class E2ETest < Minitest::Test
     warn "sibling raised; no query callback, no renewal, one unsubscribe, dead transport"
   end
 
+  def test_uncertain_channel_is_not_renewed
+    CableProbe.ids = []
+    heartbeat = connect
+    [:before_stop, :after_start].each do |loss|
+      survivor = watch(connect, 11)
+      other = connect
+      if loss == :before_stop
+        watch(other, 11)
+        CableProbe.loss = loss
+        other.unsubscribe
+      else
+        CableProbe.loss = loss
+        other.subscribe(room_id: 11)
+        control(other, "confirm_subscription")
+      end
+      targets = loss == :before_stop ? [survivor] : [survivor, other]
+      targets.each do |client|
+        assert_equal({"identifier" => client.identifier, "message" => {"type" => "reset", "stream" => "default"}}, client.receive(now + 8))
+      end
+      assert_nil CableProbe.loss
+      assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(8)
+      assert_equal 0, Registry.size
+    end
+    assert_equal 4, CableProbe.ids.size
+    assert_equal 2, CableProbe.events.filter_map { |event, channel| channel if event == :subscribe }.uniq.size
+    assert_nil heartbeat.receive(now + 10) { break if Database.counts == [4, 0, 0] }
+    assert_equal [4, 0, 0], Database.counts
+    assert_nil heartbeat.receive(now + 90) { break if Database.counts.first.zero? }
+    counts(0)
+    CableProbe.ids.clear
+  ensure
+    CableProbe.loss = nil
+    Registry.shutdown
+    ids = CableProbe.ids
+    CableProbe.ids = nil
+    PG.connect(Database.params("kyber_reader")) do |owner|
+      ids.each { |id| owner.exec_params("SELECT kyber.unsubscribe($1::bigint)", [id]) }
+    end
+  end
+
   def test_unclaimed_registration_expires_without_renewal
     client = connect
+    id = nil
     PG.connect(Database.params("kyber_reader")) do |owner|
-      owner.exec_params("SELECT id FROM kyber.subscribe($1::bigint, $2::text)",
-        [SecureRandom.random_number((1 << 63) - 1) + 1, "SELECT id FROM messages"])
+      id = owner.exec_params("SELECT id FROM kyber.subscribe($1::bigint, $2::text)",
+        [SecureRandom.random_number((1 << 63) - 1) + 1, "SELECT id FROM messages"]).getvalue(0, 0)
+      # Cable heartbeats provide a bounded observation point without renewing the lease.
+      assert_nil client.receive(now + 10) { break if Database.counts == [1, 0, 0] }
       assert_equal [1, 0, 0], Database.counts
     end
     started = now
     assert_nil client.receive(started + 90) { break if Database.counts.first.zero? }
     counts(0)
+    id = nil
     warn "unrenewed lease removed after #{(now - started).round(2)}s"
+  ensure
+    if id
+      PG.connect(Database.params("kyber_reader")) { |owner| owner.exec_params("SELECT kyber.unsubscribe($1::bigint)", [id]) }
+    end
   end
 
   def test_orphan_recovery

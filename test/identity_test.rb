@@ -33,8 +33,9 @@ class IdentityTest < Minitest::Test
   def teardown
     Kyber::Rails::Registry.shutdown
     assert_equal [0, 0, 0], Database.counts
+  ensure
     [EastItem, WestItem].each(&:remove_connection)
-    @admin.exec("DROP SCHEMA east, west CASCADE; DROP ROLE viewer")
+    @admin.exec("DROP SCHEMA IF EXISTS east, west CASCADE; DROP ROLE IF EXISTS viewer")
   end
 
   def test_pools
@@ -51,6 +52,35 @@ class IdentityTest < Minitest::Test
       frame = queue.pop(timeout: 6)
       assert_equal [[schema + "!"]], frame["rows"] || frame.fetch("edits").filter_map { |op, _, row| row if op == "a" }
     end
+  end
+
+  def test_protected_policy_reads_captured_pool_on_recheck
+    checks, frames = Queue.new, Queue.new
+    policy = Object.new
+    policy.define_singleton_method(:ready?) { true }
+    policy.define_singleton_method(:call) do |expected:|
+      labels = EastItem.pluck(:label)
+      checks << labels
+      labels == [expected]
+    end
+    @admin.exec("UPDATE west.items SET label='west-canary' WHERE tenant='a'")
+    assert_equal ["west-canary"], WestItem.pluck(:label)
+    refute_same ActiveRecord::Base.connection_pool, EastItem.connection_pool
+    query = Kyber::Rails::Query.compile(EastItem.select(:tenant), settings: {"app.tenant" => "a"})
+    context = {expected: "east".freeze}.freeze
+    assert query.executor.call(true) { policy.call(**context) }
+    key = Digest::SHA256.hexdigest("east-access")
+    handle = Kyber::Rails::Registry.start(query, policy: policy, keys: [key], context: context, alive: -> { true }) do |frame, &claim|
+      frames << frame if claim.call
+    end
+    assert_equal [["a"]], frames.pop(timeout: 10).fetch("rows")
+    2.times { assert_equal ["east"], checks.pop(timeout: 2) }
+    @admin.exec("BEGIN; UPDATE east.items SET label='revoked' WHERE tenant='a'; NOTIFY kyber_rails_acl_v1, '#{key}'; COMMIT")
+    assert_equal ["revoked"], checks.pop(timeout: 10)
+    assert_equal "error", frames.pop(timeout: 10).fetch("type")
+    assert_empty frames
+  ensure
+    handle&.stop
   end
 
   def test_database_isolation
@@ -81,6 +111,10 @@ class IdentityTest < Minitest::Test
       clients.each(&:close)
       Kyber::Rails::Registry.shutdown
       assert_equal [0, 0, 0], Database.counts(other)
+    ensure
+      Kyber::Rails::Registry.shutdown
+      # The cluster harness owns the database and its active logical slot.
+      other.exec("DROP SCHEMA IF EXISTS east CASCADE")
     end
   end
 

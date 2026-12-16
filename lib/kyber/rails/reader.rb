@@ -109,6 +109,8 @@ module Kyber
           end
         end
       rescue PG::ConnectionBad, PG::UnableToSend, Transient
+        # A missing reply can leave an unknown registration. Never renew that channel.
+        raise if @registration_pending || @unsubscribe_pending
         fence
         raise if (@retries = @retries.to_i + 1) > 3 || @closing
         @usable = @listening = false
@@ -191,9 +193,10 @@ module Kyber
         @usable = true
         drain
         if failure
-          raise Transient if %w[53200 57P01 08006].include?(failure.first)
+          raise Transient if %w[57P01 08006].include?(failure.first)
+          @registration_pending = false if sql == SUBSCRIBE
+          raise Transient if failure.first == "53200"
           raise Unavailable unless sql == SUBSCRIBE
-          @registration_pending = false
           return failure
         end
         rows

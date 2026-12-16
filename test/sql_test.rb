@@ -40,7 +40,8 @@ class SqlTest < Minitest::Test
     @client.close
     Kyber::Rails::Registry.shutdown
     assert_equal [0, 0, 0], Database.counts
-    Database.admin.exec("DROP TABLE entries")
+  ensure
+    Database.admin.exec("DROP TABLE IF EXISTS entries")
   end
 
   def test_binds_refusal_and_limits

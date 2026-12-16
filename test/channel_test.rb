@@ -293,6 +293,37 @@ class ChannelTest < Minitest::Test
     Registry.shutdown
   end
 
+  def test_materialized_eager_load
+    cached = User.eager_load(:rooms).order(id: :desc).limit(1)
+    reads = []
+    observer = -> (*args) { reads << args.last[:sql] if args.last[:sql].match?(/SELECT DISTINCT/i) }
+    ActiveSupport::Notifications.subscribed(observer, "sql.active_record") do
+      cached.to_sql
+      refute_empty reads
+      reads.clear
+      scopes = [cached, User.eager_load(:rooms).limit(1), User.includes(:rooms).references(:rooms).offset(1),
+                Room.eager_load(:user).joins(:messages).limit(1)]
+      scopes.each { |scope| assert_raises(Kyber::Rails::InvalidQuery) { Query.compile(scope) } }
+      assert_empty reads
+      [User.joins(:rooms).limit(1).load, Room.eager_load(:user).limit(1), User.eager_load(:rooms)].each do |scope|
+        assert_equal scope.to_sql, Query.compile(scope).sql
+      end
+      assert_empty reads
+    end
+  end
+
+  def test_invalid_role_never_registers
+    [false, true, :kyber_reader, "", "kyber_reader\0", 1].each do |role|
+      @connection.options = {role: role}
+      subscribe(channel: ControlledChannel)
+      assert_empty @starts
+      assert_equal :reject, @events.last
+      assert_raises(Kyber::Rails::InvalidQuery) { Kyber.subscribe(relation, role: role) {} }
+    end
+  ensure
+    Registry.shutdown
+  end
+
   def test_query_rejects_changed_session_and_preserves_all_predicates
     scope = relation.where(id: 91)
     assert_equal scope.to_sql, Query.compile(scope).sql

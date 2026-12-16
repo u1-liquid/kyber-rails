@@ -10,6 +10,8 @@ module Kyber
     class Query
       def self.compile(relation, settings: {}, role: nil)
         raise InvalidQuery unless relation.is_a?(::ActiveRecord::Relation)
+        raise InvalidQuery unless role.nil? || (role.is_a?(String) && !role.empty? && !role.include?("\0"))
+        raise InvalidQuery if materializes_ids?(relation)
         pool = relation.model.connection_pool
         raise InvalidQuery unless pool.role == :writing
         pool.with_connection do |db|
@@ -35,7 +37,7 @@ module Kyber
             SQL
             raise InvalidQuery unless identity.fetch("valid") && identity.fetch("login") == raw.user
             principal = identity.fetch("principal")
-            raise InvalidQuery if role && role != principal
+            raise InvalidQuery unless role.nil? || role == principal
             path = identity.fetch("path")
             raise InvalidQuery unless path == config.fetch(:schema_search_path, "public")
             raise InvalidQuery if settings.key?("search_path") && settings["search_path"] != path
@@ -54,6 +56,17 @@ module Kyber
       rescue ::ActiveRecord::ActiveRecordError, KeyError, ArgumentError, PG::Error
         raise InvalidQuery, cause: nil
       end
+
+      # Mirror Rails 8.1 apply_join_dependency before even a cached to_sql can pin IDs.
+      def self.materializes_ids?(relation)
+        return false unless relation.eager_loading? && relation.group_values.empty? && relation.has_limit_or_offset?
+        eager = relation.eager_load_values | relation.includes_values
+        joins = relation.send(:select_association_list, relation.joins_values + relation.left_outer_joins_values)
+        [eager, joins].any? do |associations|
+          relation.construct_join_dependency(associations, nil).reflections.any?(&:collection?)
+        end
+      end
+      private_class_method :materializes_ids?
 
       def self.executor_for(owner, pool, identity, settings)
         lambda do |checking, &work|

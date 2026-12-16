@@ -49,7 +49,9 @@ watch.stop
 
 The relation's SQL, including all predicates, is compiled in its writing pool, even when loaded. No ID, ORDER BY or LIMIT is injected. Use deterministic ordering when order matters. Kyber decides SQL eligibility. Join, aggregate, CTE and window queries can be live. A volatile clock such as `now()`, writes and temporary or foreign tables can be refused. Server memory and result limits (default 100,000 rows and 8 MB) apply independently of client limits.
 
-Subscribe outside transactions. Configure `schema_search_path` explicitly. Use a dedicated pool per stable identity; arbitrary request session state is not inherited. Pass tenant settings such as `settings: {"app.tenant" => "east"}` explicitly and configure matching connection variables. The adapter compares declared settings and role against the actual caller. Do not depend on undeclared custom GUCs, temporary objects, role changes or session-local overrides. Fail closed in database policies if tenant context is missing. Drain watches before schema, grants or policy changes.
+Rails can execute a separate ID lookup when eager loading a collection with LIMIT or OFFSET, even during `to_sql`. Such relations are rejected before compilation, including cached SQL. Use a single-statement join with an explicit projection instead. Ordinary limited joins and loaded single-statement relations are supported.
+
+Subscribe outside transactions. Configure `schema_search_path` explicitly. Use a dedicated pool per stable identity; arbitrary request session state is not inherited. Pass tenant settings such as `settings: {"app.tenant" => "east"}` explicitly and configure matching connection variables. The adapter compares declared settings and role against the actual caller; it cannot detect arbitrary undeclared `SET` commands. Do not depend on undeclared custom GUCs, temporary objects, role changes or session-local overrides. Fail closed in database policies if tenant context is missing. Drain watches before schema, grants or policy changes.
 
 ```ruby
 class MessagesChannel < ApplicationCable::Channel
@@ -75,7 +77,7 @@ Authenticate the connection independently. Declare streams during subscription w
 For protected streams:
 
 * `RoomAccess.keys(user_id:, room_id:)` returns a nonempty array of lowercase SHA-256 hex digests, e.g. of UTF-8 `user:<decimal id>` and `room:<decimal id>`. Cover every authorization dependency. Pass immutable scalar context with symbol keys, not models.
-* `ready?` checks signal functions and enabled triggers, arguments, event coverage and primary execution. `call(**context)` reloads the principal and current membership uncached on the captured writing scope. Only literal `true` from both grants access. Bound statements and pool waits. Do not depend on request thread state.
+* `ready?` checks signal functions and enabled triggers, arguments, event coverage and primary execution. `call(**context)` reloads the principal and current membership uncached on the captured writing scope. Both must query through models using the subscribed model's pool: selecting a role and shard does not redirect unrelated `ActiveRecord::Base` models. Only literal `true` from both grants access. Bound statements and pool waits. Do not depend on request thread state.
 * Every writer needs transactional AFTER triggers calling `pg_notify('kyber_rails_acl_v1', key)` for old and new affected keys on insert/update/delete including cascades, and `*` on truncate. Include join tables and session revocation when applicable. Missing signals, stale reads or disabled triggers invalidate the guarantee. Time-based expiry needs its own reliable invalidation.
 
 Initial denial rejects. After LISTEN commits, authorization runs again before registration. A matching signal fences pending data, retires the registration and requires fresh permission and a verified whole. Denial ends the watch. This is not a database-commit cutoff: propagation takes time and claimed frames cannot be recalled. Connection loss requires fresh checks. No authorization query runs for each ordinary data change.
@@ -97,6 +99,8 @@ Upgrade server and consumers together. Replace `remove`, `upsert` and `order` ma
 ## Operations and tests
 
 Each compatible target group owns one dedicated PG session, an I/O thread and two workers each for checks and sends. Each watch costs a registration and separate local state. Client `limits:` accepts positive `rows` (100000), `bytes` (1048576), `watches` (process ceiling 64), `publication_bytes` (16777216), `publication_timeout` (5 seconds), `operation_timeout` (5) and `first_timeout` (15 for initial delivery or rebase). Overflow never truncates results. The default Rails JSON envelope budget includes escaping and the identifier. Keep identifiers short: if even an error cannot fit it cannot be sent. Uncooperative callbacks can stall shutdown. Uncertain cleanup emits a redacted warning; an orphan can remain until lease expiry. Stop admission and call `Kyber::Rails::Registry.shutdown` before fork and graceful exit. Start watches only in children.
+
+If the outcome of registration or removal is unknown after connection loss, the reader abandons that channel rather than renewing possible orphans. Active siblings receive a terminal reset; retry on a new attempt with fresh authorization. The abandoned registrations can remain visible until lease expiry.
 
 Run as a non-root user with the pinned extension installed, PG18 binaries on PATH and a short private TMPDIR. The suite creates disposable socket-only clusters and loopback listeners. Allow time for real lease expiry.
 

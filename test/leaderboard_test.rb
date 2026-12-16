@@ -31,7 +31,8 @@ class LeaderboardTest < Minitest::Test
   def teardown
     Kyber::Rails::Registry.shutdown
     assert_equal [0, 0, 0], Database.counts
-    Database.admin.exec("DROP TABLE scores")
+  ensure
+    Database.admin.exec("DROP TABLE IF EXISTS scores")
   end
 
   def test_client
