@@ -573,7 +573,13 @@ class E2ETest < Minitest::Test
   def retire(number, remaining)
     deadline = now + 10
     number.times { assert CableProbe.retired.pop(timeout: deadline - now), "retirement timed out" }
-    assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(deadline - now) if remaining.zero?
+    if remaining.zero?
+      assert Registry.current.instance_variable_get(:@readers).values.first.thread.join(deadline - now)
+    else
+      # kyber.server reports worker statistics, not a synchronous unsubscribe receipt.
+      CableProbe.reads.clear
+      read_until { |ids, idle| idle && ids.size == remaining }
+    end
     counts(remaining)
   end
 
