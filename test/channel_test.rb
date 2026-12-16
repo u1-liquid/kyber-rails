@@ -53,6 +53,7 @@ class ChannelTest < Minitest::Test
       scope = Message.where(room_id: 11).select(:id).order(id: :desc).limit(10)
       stream_from_query(scope, **connection.options)
       stream_from_query(scope, **connection.options) if connection.mode == :twice
+      stream_from_query(scope, stream: "public") if connection.mode == :mixed
       reject if connection.mode == :late_reject
     end
 
@@ -134,6 +135,35 @@ class ChannelTest < Minitest::Test
     assert_equal "0", Database.admin.exec("SELECT kyber.server()::jsonb->>'subscriptions'").getvalue(0, 0)
   ensure
     Registry.shutdown
+  end
+
+  def test_revocation_leaves_identical_public_sibling_live
+    @connection.mode = :mixed
+    frames = Queue.new
+    @connection.write = -> { frames << @events.last.fetch(:message); true }
+    identifier = {channel: ControlledChannel.name, nonce: SecureRandom.hex(4)}.to_json
+    @connection.subscriptions.add("identifier" => identifier)
+    snapshots = 2.times.map { frames.pop(timeout: 10) }
+    assert_equal %w[default public], snapshots.map { |frame| frame.fetch("stream") }.sort
+    snapshots.each { |frame| assert_equal ["snapshot", 0, []], frame.values_at("type", "rev", "rows") }
+    Database.writer.exec("UPDATE rooms SET user_id=2 WHERE id=11")
+    assert_equal({"stream" => "default", "type" => "error", "code" => "unavailable"}, frames.pop(timeout: 10))
+    Database.writer.exec("INSERT INTO messages VALUES (91, 11, 'hello', '2026-12-16 10:00:00', 'hidden')")
+    assert_equal ["public", "delta", 1, [["a", 0, ["91"]]]], frames.pop(timeout: 10).values_at("stream", "type", "rev", "edits")
+    @connection.subscriptions.remove("identifier" => identifier)
+  ensure
+    Registry.shutdown
+    assert_equal [0, 0, 0], Database.counts
+  end
+
+  def test_second_start_failure_unwinds_first_handle
+    @connection.mode = :mixed
+    start = @start
+    @start = -> (*args, **options, &emit) { start.call(*args, **options, &emit) if @starts.empty? }
+    subscribe(channel: ControlledChannel)
+    assert_equal [:confirm, :start, :stop], @events.first(3)
+    assert_equal %w[default public].map { |stream| {"stream" => stream, "type" => "error", "code" => "unavailable"} },
+      @events.drop(3).map { |frame| frame.fetch(:message) }
   end
 
   def test_deferred_stream_and_teardown
