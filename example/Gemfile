@@ -1,0 +1,4 @@
+source "https://rubygems.org"
+
+gem "kyber-rails", path: ".."
+gem "puma", "~> 8.2"

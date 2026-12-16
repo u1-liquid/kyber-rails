@@ -2,6 +2,8 @@
 
 Stream a bounded, ordered Active Record query to its Action Cable subscriber. Kyber supplies both the initial result and later committed states. There is no Rails snapshot query, model broadcast, per-message authorization query or polling of the relation. Intermediate commits can coalesce; this is a live view, not an event log.
 
+Try the [Rails chat example](example/README.md) with Docker Compose and watch SQL edits appear in two browsers.
+
 ## Install and configure
 
 Use the unpacked source locally in your Gemfile:
