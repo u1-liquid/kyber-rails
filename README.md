@@ -108,8 +108,11 @@ If the outcome of registration or removal is unknown after connection loss, the 
 
 Run as a non-root user with the pinned extension installed, PG18 binaries on PATH and a short private TMPDIR. The suite creates disposable socket-only clusters and loopback listeners. Allow time for real lease expiry.
 
+From the repository root, run the same checks as CI. The test job runs RuboCop with the Rails Omakase rules before the tests.
+
 ```sh
 bundle install
+bundle exec rubocop
 RAILS_ENV=test bundle exec rake test
 bundle exec gem build kyber-rails.gemspec
 ```
