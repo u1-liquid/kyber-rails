@@ -10,5 +10,5 @@ Gem::Specification.new do |spec|
   spec.files = Dir["lib/**/*.rb", "README.md", "LICENSE.txt"]
 
   spec.add_dependency "pg", ">= 1.6", "< 1.8"
-  spec.add_dependency "json", "~> 2.21"
+  spec.add_dependency "json", ">= 2.21", "< 4.0"
 end

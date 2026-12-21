@@ -1,9 +1,9 @@
 source "https://rubygems.org"
 gemspec
 
-gem "rails", "8.1.1"
+gem "rails", "8.1.4.1"
 # Rails 8.1.1 passes a positional options hash to JSON.parse.
-gem "json", "< 3"
+gem "json", "< 4"
 gem "minitest", "~> 6.1"
 gem "minitest-mock", "~> 5.27"
 gem "rake"
